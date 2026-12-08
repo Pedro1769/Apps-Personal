@@ -87,6 +87,10 @@ class RenderTest(unittest.TestCase):
         self.assertEqual((picture["width"], picture["height"]), (720, 1280))
         self.assertEqual((sound["codec_name"], captions["codec_name"]), ("aac", "mov_text"))
         self.assertEqual(captions["tags"]["language"], "spa")
+        verified = run(sys.executable, HERE / "studio.py", "diagnostico", "--video",
+                       self.work / "entrega" / "video.mp4")
+        self.assertIn("720 × 1280", verified)
+        self.assertIn("pista de subtítulos seleccionable", verified)
 
     def test_missing_file_leaves_no_delivery(self):
         self.data["escenas"][0]["imagen"] = "no-existe.jpg"

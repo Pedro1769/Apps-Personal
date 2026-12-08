@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -258,15 +259,77 @@ def render(args):
     print(f"Vídeo y subtítulos guardados en {output}")
 
 
+def probe_video(video):
+    require_program("ffprobe")
+    data = json.loads(run(
+        "ffprobe", "-v", "error", "-protocol_whitelist", "file",
+        "-show_streams", "-show_format", "-of", "json", video,
+    ))
+    picture = next((stream for stream in data["streams"] if stream["codec_type"] == "video"), {})
+    sound = next((stream for stream in data["streams"] if stream["codec_type"] == "audio"), {})
+    duration = float(data["format"].get("duration", 0))
+    width, height = picture.get("width", 0), picture.get("height", 0)
+    if "mp4" not in data["format"].get("format_name", "").split(","):
+        raise ValueError("El contenedor no es MP4 ni pertenece a su familia.")
+    if picture.get("codec_name") != "h264" or sound.get("codec_name") != "aac":
+        raise ValueError("El archivo debe tener vídeo H.264 y audio AAC.")
+    if duration <= 0 or width <= 0 or height <= 0:
+        raise ValueError("El vídeo no tiene duración o dimensiones válidas.")
+    print(f"MP4: {width} × {height}, {duration:.2f} s, H.264 y AAC.")
+    if any(stream["codec_type"] == "subtitle" for stream in data["streams"]):
+        print("Se detectó una pista de subtítulos seleccionable.")
+
+
+def diagnose(args):
+    print(f"Sistema: {platform.system()} {platform.mac_ver()[0] or platform.release()} "
+          f"({platform.machine()}). Python {platform.python_version()}.")
+    require_program("ffmpeg")
+    require_program("ffprobe")
+    print(run("ffmpeg", "-version").splitlines()[0])
+    if args.video:
+        probe_video(local_file(args.video, Path.cwd(), "Vídeo"))
+        return
+    if args.motor == "say":
+        print(f"Voz seleccionada: {select_mac_voice(args.voz)}.")
+    else:
+        require_program("espeak-ng")
+        print(f"Motor: eSpeak NG. Voz: {args.voz or 'es-419'}.")
+    with tempfile.TemporaryDirectory(prefix=".diagnostico-", dir=Path(__file__).resolve().parent) as temp:
+        work = Path(temp)
+        image = work / "imagen.ppm"
+        image.write_bytes(b"P6\n54 96\n255\n" + b"\x25\x55\x70" * (54 * 96))
+        ffmpeg("-f", "lavfi", "-i", "sine=frequency=220:duration=0.3", work / "tono.wav")
+        project = work / "proyecto.json"
+        project.write_text(json.dumps({
+            "musica": "tono.wav",
+            "escenas": [{"imagen": image.name, "narracion": "Esta es una prueba de voz en español."}],
+        }), encoding="utf-8")
+        output = work / "resultado"
+        render(argparse.Namespace(proyecto=project, salida=output, calidad="540",
+                                  motor=args.motor, voz=args.voz, modelo=None,
+                                  subtitulos_separables=False))
+        probe_video(output / "video.mp4")
+        captions = (output / "subtitulos.srt").read_text(encoding="utf-8")
+        if "Esta es una prueba" not in captions:
+            raise ValueError("El SRT de la prueba no contiene el texto esperado.")
+    print("Diagnóstico aprobado: síntesis, mezcla, exportación MP4 y archivo SRT.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="comando", required=True)
     commands.add_parser("voces", help="Lista las voces españolas instaladas en macOS.")
+    engines = ("say", "espeak-ng")
+    default_engine = "say" if platform.system() == "Darwin" else "espeak-ng"
+    diagnostic = commands.add_parser("diagnostico", help="Prueba la instalación o inspecciona un MP4.")
+    diagnostic.add_argument("--video", help="Inspecciona un MP4 existente sin volver a renderizar.")
+    diagnostic.add_argument("--motor", choices=engines, default=default_engine)
+    diagnostic.add_argument("--voz", help="Nombre o código de la voz.")
     export = commands.add_parser("render", help="Exporta video.mp4 y subtitulos.srt.")
     export.add_argument("proyecto", type=Path)
     export.add_argument("--salida", type=Path, required=True, help="Carpeta nueva.")
     export.add_argument("--calidad", choices=PROFILES, default="540")
-    export.add_argument("--motor", choices=("say", "espeak-ng"), default="say")
+    export.add_argument("--motor", choices=engines, default="say")
     export.add_argument("--voz", help="Nombre de voz de say o código de eSpeak NG.")
     export.add_argument("--modelo", type=Path, help="Modelo local de Stable Diffusion.")
     export.add_argument("--subtitulos-separables", action="store_true",
@@ -276,6 +339,8 @@ def main():
         if args.comando == "voces":
             for name, locale in mac_voices():
                 print(f"{name}  ({locale})")
+        elif args.comando == "diagnostico":
+            diagnose(args)
         else:
             render(args)
     except subprocess.CalledProcessError as exc:

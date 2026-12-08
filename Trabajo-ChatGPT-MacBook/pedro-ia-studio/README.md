@@ -66,6 +66,20 @@ La aplicación solicita un estilo fotográfico. La calidad visual, el tiempo de 
 
 ## Pruebas
 
+En el MacBook, ejecuta el diagnóstico desde esta carpeta:
+
+```bash
+python3 studio.py diagnostico
+```
+
+El diagnóstico muestra las versiones y la voz seleccionada. Luego genera una escena de prueba con voz, un tono de fondo y subtítulos. Comprueba el MP4 con ffprobe y borra los archivos temporales. Si ya exportaste tu propio vídeo, inspecciónalo sin repetir la exportación:
+
+```bash
+python3 studio.py diagnostico --video salida-prueba/video.mp4
+```
+
+El segundo comando comprueba los códecs, la duración y las dimensiones. Si hay una pista de subtítulos seleccionable, la señala. Para revisar el texto incrustado, abre el vídeo o comparte el MP4.
+
 ```bash
 python3 -m unittest -v
 ```
