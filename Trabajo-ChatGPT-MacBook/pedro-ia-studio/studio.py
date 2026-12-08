@@ -375,7 +375,51 @@ def validate_clip(path):
     streams = result.get("streams", [])
     if ("mp4" not in result.get("format", {}).get("format_name", "").split(",")
             or not streams or int(streams[0].get("nb_read_packets", 0)) < 2):
-        raise ValueError("ComfyUI no devolvió un MP4 con varios fotogramas de vídeo.")
+        raise ValueError("El motor no devolvió un MP4 con varios fotogramas de vídeo.")
+
+
+def generate_local_clip(args):
+    if any(size < 16 or size % 16 for size in (args.ancho, args.alto)):
+        raise ValueError("El ancho y el alto deben ser múltiplos positivos de 16.")
+    if args.fotogramas < 5 or (args.fotogramas - 1) % 4:
+        raise ValueError("Usa una cantidad de fotogramas de la forma 4n + 1, por ejemplo 9, 17 o 33.")
+    if args.pasos < 1:
+        raise ValueError("'--pasos' debe ser mayor que cero.")
+    output = args.salida.absolute()
+    if output.suffix.lower() != ".mp4" or not output.parent.is_dir():
+        raise ValueError("La salida debe ser un archivo .mp4 en una carpeta que ya exista.")
+    if output.exists() or output.is_symlink():
+        raise ValueError(f"La salida ya existe: {output}")
+    base = Path.cwd()
+    image = local_file(args.imagen, base, "Imagen de referencia")
+    model = local_file(args.modelo_video, base, "Modelo Wan VACE")
+    encoder = local_file(args.codificador_texto, base, "Codificador de texto UMT5")
+    vae = local_file(args.vae, base, "VAE de Wan")
+    prompt = normalize_text(args.prompt, "Acción del plano")
+    engine = Path(require_program("sd-cli")).resolve()
+    require_program("ffmpeg")
+    require_program("ffprobe")
+    with tempfile.TemporaryDirectory(prefix=".pedro-local-", dir=output.parent) as temp:
+        work = Path(temp)
+        raw = work / "generado.avi"
+        clip = work / "clip.mp4"
+        print("Generando el clip localmente con Wan VACE…", flush=True)
+        subprocess.run([
+            str(engine), "-M", "vid_gen", "--diffusion-model", str(model),
+            "--t5xxl", str(encoder), "--vae", str(vae), "-i", str(image),
+            "-p", prompt, "-n", "still image, unnatural movement, distorted face, subtitles, watermark",
+            "--backend", "cpu", "--vae-tiling", "-t", "2", "--cfg-scale", "6",
+            "--sampling-method", "euler", "-W", str(args.ancho), "-H", str(args.alto),
+            "--video-frames", str(args.fotogramas), "--fps", "16",
+            "--steps", str(args.pasos), "--seed", str(args.semilla), "-o", str(raw),
+        ], cwd=work, stdin=subprocess.DEVNULL, check=True)
+        if not raw.is_file():
+            raise ValueError("sd-cli terminó sin crear el vídeo intermedio.")
+        ffmpeg("-protocol_whitelist", "file", "-i", raw, "-map", "0:V:0", "-an",
+               *ENCODER, "-movflags", "+faststart", clip)
+        validate_clip(clip)
+        os.link(clip, output)
+    print(f"Clip guardado en {output}")
 
 
 def diagnose(args):
@@ -442,6 +486,18 @@ def main():
     clip.add_argument("--servidor", default="http://127.0.0.1:8188", help="Dirección HTTP de ComfyUI.")
     clip.add_argument("--nodo-salida", help="Identificador del nodo que guarda el MP4.")
     clip.add_argument("--espera", type=float, default=1800, help="Tiempo máximo de espera en segundos.")
+    local_clip = commands.add_parser("generar-clip-local", help="Genera un clip con Wan VACE y sd-cli en CPU.")
+    local_clip.add_argument("imagen", help="Imagen de referencia local.")
+    local_clip.add_argument("--prompt", required=True, help="Acción que debe suceder en el plano.")
+    local_clip.add_argument("--modelo-video", required=True, help="Pesos del modelo Wan VACE 1.3B.")
+    local_clip.add_argument("--codificador-texto", required=True, help="Pesos del codificador UMT5-XXL.")
+    local_clip.add_argument("--vae", required=True, help="Pesos del VAE Wan 2.1.")
+    local_clip.add_argument("--salida", type=Path, required=True)
+    local_clip.add_argument("--ancho", type=int, default=272)
+    local_clip.add_argument("--alto", type=int, default=480)
+    local_clip.add_argument("--fotogramas", type=int, default=33)
+    local_clip.add_argument("--pasos", type=int, default=20)
+    local_clip.add_argument("--semilla", type=int, default=42)
     export = commands.add_parser("render", help="Exporta video.mp4 y subtitulos.srt.")
     export.add_argument("proyecto", type=Path)
     export.add_argument("--salida", type=Path, required=True, help="Carpeta nueva.")
@@ -462,6 +518,8 @@ def main():
         elif args.comando == "generar-clip":
             require_program("ffprobe")
             render_clip(args.flujo, args.salida, args.servidor, args.nodo_salida, args.espera, validate_clip)
+        elif args.comando == "generar-clip-local":
+            generate_local_clip(args)
         else:
             render(args)
     except subprocess.CalledProcessError as exc:

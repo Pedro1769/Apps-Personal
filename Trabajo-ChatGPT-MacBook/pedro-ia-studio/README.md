@@ -80,7 +80,22 @@ Una escena puede compartir su narración y subtítulos entre varios planos. En e
 
 Cada `hasta` es un tiempo acumulado desde el comienzo de esa escena. Los cortes deben ir en orden y ocurrir antes de que termine la escena. Se ajustan al fotograma más cercano a 24 fps. El último plano abarca el tiempo restante. Las escenas con un solo medio pueden seguir usando directamente `imagen`, `video` o `prompt`.
 
-### Generar clips con un servidor ComfyUI propio
+### Generar clips localmente desde Pedro IA Studio (experimental)
+
+`generar-clip-local` envía una imagen y una instrucción de movimiento al motor abierto `sd-cli` de stable-diffusion.cpp. El motor se ejecuta como una dependencia de Pedro IA Studio, de forma parecida a FFmpeg. El comando usa CPU, lee los pesos desde disco y crea un MP4 listo para usar en el campo `video` de una escena.
+
+```bash
+python3 studio.py generar-clip-local medios/rode.png \
+  --prompt "The young woman turns away from the door and hurries into the room." \
+  --modelo-video modelos/wan-vace-1.3b.gguf \
+  --codificador-texto modelos/umt5-xxl.gguf \
+  --vae modelos/wan-2.1-vae.safetensors \
+  --salida medios/rode-corre.mp4
+```
+
+Requiere un `sd-cli` compatible con Wan VACE, FFmpeg, ffprobe y tres archivos de pesos locales. Los nombres de ejemplo se pueden sustituir por las rutas reales. Puedes reducir `--ancho`, `--alto`, `--fotogramas` y `--pasos` para comprobar que el motor arranca antes de invertir tiempo en una toma. El perfil predeterminado es 272 × 480, 33 fotogramas a 16 fps y 20 pasos. La compatibilidad con el Intel y Big Sur del MacBook de 2012 sigue pendiente. [Referencia del motor para Wan VACE](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/wan.md) · [Formato de pesos complementarios](https://huggingface.co/off-grid-ai/Video-Companions-GGUF)
+
+### Conexión opcional con un servidor ComfyUI propio
 
 El comando `generar-clip` envía un flujo de trabajo a ComfyUI y guarda su MP4 en una ruta que puedes usar como `video` en una escena. El Mac puede montar los clips mientras otro equipo de tu red ejecuta el modelo. El comando requiere que el servidor, el modelo y los medios de referencia estén disponibles en ese equipo. Para trabajar sin consumir créditos, crea un flujo de inferencia local con los pesos instalados y selecciona MP4 en el nodo Guardar vídeo. Exporta el flujo en formato API, con las entradas de imagen y texto ya configuradas.
 
