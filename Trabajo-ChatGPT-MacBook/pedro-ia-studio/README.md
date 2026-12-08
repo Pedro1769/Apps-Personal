@@ -93,7 +93,7 @@ python3 studio.py generar-clip-local medios/rode.png \
   --salida medios/rode-corre.mp4
 ```
 
-Requiere un `sd-cli` compatible con Wan VACE, FFmpeg, ffprobe y tres archivos de pesos locales. Los nombres de ejemplo se pueden sustituir por las rutas reales. Puedes reducir `--ancho`, `--alto`, `--fotogramas` y `--pasos` para comprobar que el motor arranca antes de invertir tiempo en una toma. El perfil predeterminado es 272 × 480, 33 fotogramas a 16 fps y 20 pasos. La compatibilidad con el Intel y Big Sur del MacBook de 2012 sigue pendiente. [Referencia del motor para Wan VACE](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/wan.md) · [Formato de pesos complementarios](https://huggingface.co/off-grid-ai/Video-Companions-GGUF)
+Requiere un `sd-cli` compatible con Wan VACE, FFmpeg, ffprobe y tres archivos de pesos locales. Los nombres de ejemplo se pueden sustituir por las rutas reales. Puedes reducir `--ancho`, `--alto`, `--fotogramas` y `--pasos` para comprobar que el motor arranca antes de invertir tiempo en una toma. `--ahorrar-ram` activa el mapeo de archivos y permite que el codificador lea pesos desde disco. `--hilos` ajusta el uso de CPU y `--guia` ajusta la intensidad del seguimiento del prompt. El perfil predeterminado es 272 × 480, 33 fotogramas a 16 fps, 20 pasos, guía 6 y dos hilos. La compatibilidad con el Intel y Big Sur del MacBook de 2012 sigue pendiente. [Referencia del motor para Wan VACE](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/wan.md) · [Formato de pesos complementarios](https://huggingface.co/off-grid-ai/Video-Companions-GGUF)
 
 ### Conexión opcional con un servidor ComfyUI propio
 

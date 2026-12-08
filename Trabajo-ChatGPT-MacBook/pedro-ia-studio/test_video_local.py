@@ -25,7 +25,7 @@ class LocalVideoTest(unittest.TestCase):
             output = root / "clip.mp4"
             args = Namespace(imagen=str(image), modelo_video=str(model), codificador_texto=str(encoder),
                              vae=str(vae), prompt="Rode se gira.", ancho=112, alto=96, fotogramas=9,
-                             pasos=2, semilla=42, salida=output)
+                             pasos=2, hilos=2, guia=6, ahorrar_ram=True, semilla=42, salida=output)
             real_run = subprocess.run
             calls = []
 
@@ -45,7 +45,8 @@ class LocalVideoTest(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             command = calls[0]
             for option, value in (("-M", "vid_gen"), ("-i", str(image)),
-                                  ("--backend", "cpu"), ("--video-frames", "9")):
+                                  ("--backend", "cpu"), ("--video-frames", "9"),
+                                  ("--params-backend", "te=disk")):
                 self.assertEqual(command[command.index(option) + 1], value)
             stream = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json", output))["streams"][0]
             self.assertEqual((stream["codec_name"], stream["width"], stream["height"], stream["nb_frames"]),

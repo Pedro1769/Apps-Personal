@@ -383,8 +383,10 @@ def generate_local_clip(args):
         raise ValueError("El ancho y el alto deben ser múltiplos positivos de 16.")
     if args.fotogramas < 5 or (args.fotogramas - 1) % 4:
         raise ValueError("Usa una cantidad de fotogramas de la forma 4n + 1, por ejemplo 9, 17 o 33.")
-    if args.pasos < 1:
-        raise ValueError("'--pasos' debe ser mayor que cero.")
+    if args.pasos < 1 or args.hilos < 1:
+        raise ValueError("'--pasos' y '--hilos' deben ser mayores que cero.")
+    if not math.isfinite(args.guia) or args.guia < 1:
+        raise ValueError("'--guia' debe ser un número finito de al menos 1.")
     output = args.salida.absolute()
     if output.suffix.lower() != ".mp4" or not output.parent.is_dir():
         raise ValueError("La salida debe ser un archivo .mp4 en una carpeta que ya exista.")
@@ -403,12 +405,14 @@ def generate_local_clip(args):
         work = Path(temp)
         raw = work / "generado.avi"
         clip = work / "clip.mp4"
+        memory_options = ["--mmap", "--params-backend", "te=disk"] if args.ahorrar_ram else []
         print("Generando el clip localmente con Wan VACE…", flush=True)
         subprocess.run([
             str(engine), "-M", "vid_gen", "--diffusion-model", str(model),
             "--t5xxl", str(encoder), "--vae", str(vae), "-i", str(image),
             "-p", prompt, "-n", "still image, unnatural movement, distorted face, subtitles, watermark",
-            "--backend", "cpu", "--vae-tiling", "-t", "2", "--cfg-scale", "6",
+            "--backend", "cpu", "--vae-tiling", *memory_options, "-t", str(args.hilos),
+            "--cfg-scale", str(args.guia),
             "--sampling-method", "euler", "-W", str(args.ancho), "-H", str(args.alto),
             "--video-frames", str(args.fotogramas), "--fps", "16",
             "--steps", str(args.pasos), "--seed", str(args.semilla), "-o", str(raw),
@@ -497,6 +501,9 @@ def main():
     local_clip.add_argument("--alto", type=int, default=480)
     local_clip.add_argument("--fotogramas", type=int, default=33)
     local_clip.add_argument("--pasos", type=int, default=20)
+    local_clip.add_argument("--hilos", type=int, default=2, help="Hilos de CPU usados por el motor.")
+    local_clip.add_argument("--guia", type=float, default=6, help="Intensidad con la que el modelo sigue el prompt.")
+    local_clip.add_argument("--ahorrar-ram", action="store_true", help="Mapea los pesos y lee desde disco los del codificador.")
     local_clip.add_argument("--semilla", type=int, default=42)
     export = commands.add_parser("render", help="Exporta video.mp4 y subtitulos.srt.")
     export.add_argument("proyecto", type=Path)
@@ -523,7 +530,8 @@ def main():
         else:
             render(args)
     except subprocess.CalledProcessError as exc:
-        parser.exit(1, f"Error en {exc.cmd[0]}: {exc.stderr.strip() or f'código {exc.returncode}'}\n")
+        detail = (exc.stderr or "").strip()
+        parser.exit(1, f"Error en {exc.cmd[0]}: {detail or f'código {exc.returncode}'}\n")
     except (OSError, ValueError, wave.Error) as exc:
         parser.exit(1, f"Error: {exc}\n")
 
