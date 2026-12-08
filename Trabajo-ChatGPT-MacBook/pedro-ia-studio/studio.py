@@ -1,5 +1,6 @@
 """Pedro IA Studio, editor local de vídeos narrados."""
 import argparse
+from dataclasses import dataclass
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import textwrap
+from typing import Optional, Union
 import wave
 
 
@@ -19,6 +21,16 @@ SAMPLES_PER_FRAME = SAMPLE_RATE // FPS
 PROFILES = {"540": (540, 960), "720": (720, 1280)}
 ENCODER = ("-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
            "-threads", "2", "-pix_fmt", "yuv420p", "-video_track_timescale", "24000")
+
+
+@dataclass(frozen=True)
+class Scene:
+    visual: str
+    asset: Union[Path, str]
+    narration: str
+    caption: str
+    audio: Optional[Path]
+    motion: str
 
 
 def run(*args, cwd=None):
@@ -65,12 +77,21 @@ def load_project(path):
             raise ValueError(f"{label}: se esperaba un objeto JSON.")
         narration = normalize_text(scene.get("narracion"), f"{label}, narración")
         caption = normalize_text(scene.get("subtitulo", narration), f"{label}, subtítulo")
-        if (scene.get("imagen") is None) == (scene.get("prompt") is None):
-            raise ValueError(f"{label}: indica exactamente una 'imagen' o un 'prompt'.")
-        image = local_file(scene["imagen"], base, label) if scene.get("imagen") is not None else None
-        prompt = normalize_text(scene["prompt"], label) if image is None else None
+        visuals = [key for key in ("imagen", "prompt", "video") if scene.get(key) is not None]
+        if len(visuals) != 1:
+            raise ValueError(f"{label}: indica exactamente uno de 'imagen', 'prompt' o 'video'.")
+        visual = visuals[0]
+        asset = normalize_text(scene[visual], label) if visual == "prompt" else local_file(scene[visual], base, label)
         audio = local_file(scene["audio"], base, label) if scene.get("audio") is not None else None
-        scenes.append((image, prompt, narration, caption, audio))
+        if visual == "video":
+            motion = scene.get("ajuste_video", "congelar")
+            if motion not in ("congelar", "bucle") or "movimiento" in scene:
+                raise ValueError(f"{label}: usa 'ajuste_video' con 'congelar' o 'bucle'.")
+        else:
+            motion = scene.get("movimiento", "acercar")
+            if motion not in ("acercar", "alejar", "fijo") or "ajuste_video" in scene:
+                raise ValueError(f"{label}: usa 'movimiento' con 'acercar', 'alejar' o 'fijo'.")
+        scenes.append(Scene(visual, asset, narration, caption, audio, motion))
     return scenes, music, volume
 
 
@@ -117,9 +138,7 @@ def synthesize(text, work, args):
     return output
 
 
-def image_for_scene(image, prompt, model, work):
-    if image:
-        return image
+def generate_image(prompt, model, work):
     output = work / "imagen.png"
     run("sd-cli", "-m", model, "--backend", "cpu", "-t", "2", "-W", "384", "-H", "640",
         "--steps", "20", "-p", f"Photorealistic photograph, realistic lighting, {prompt}",
@@ -156,7 +175,7 @@ def captions_for_scene(text, start_frame, end_frame, number):
         number += 1
 
 
-def render_scene(image, audio, index, width, height, work, narration):
+def render_scene(scene, asset, audio, index, width, height, work, narration):
     normalized = work / "normalizada.wav"
     ffmpeg("-protocol_whitelist", "file", "-i", audio, "-map", "0:a:0", "-ac", "1", "-ar", SAMPLE_RATE,
            "-c:a", "pcm_s16le", normalized)
@@ -171,19 +190,29 @@ def render_scene(image, audio, index, width, height, work, narration):
                 break
             narration.writeframesraw(chunk)
     narration.writeframesraw(b"\0\0" * (frames * SAMPLES_PER_FRAME - sample_count))
-    # El recorte se prepara al doble de resolución para suavizar el zoom.
-    filters = (
-        f"scale={width * 2}:{height * 2}:force_original_aspect_ratio=increase,"
-        f"crop={width * 2}:{height * 2},setsar=1,"
-        f"zoompan=z='1+0.07*on/{max(frames - 1, 1)}':x='iw/2-iw/zoom/2':"
-        f"y='ih/2-ih/zoom/2':d={frames}:s={width}x{height}:fps={FPS}"
-    )
-    ffmpeg("-protocol_whitelist", "file", "-i", image, "-map", "0:v:0", "-vf", filters, "-frames:v", frames,
+    loop = []
+    if scene.visual == "video":
+        if scene.motion == "bucle":
+            loop = ["-stream_loop", "-1"]
+        filters = (f"setpts=PTS-STARTPTS,fps={FPS}:round=up,"
+                   f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+                   f"crop={width}:{height},setsar=1,tpad=stop=-1:stop_mode=clone")
+        stream = "0:V:0"
+    else:
+        progress = f"on/{max(frames - 1, 1)}"
+        zoom = {"acercar": f"1+0.07*{progress}", "alejar": f"1.07-0.07*{progress}", "fijo": "1"}
+        # Trabaja al doble de la resolución final para suavizar el zoom.
+        filters = (f"scale={width * 2}:{height * 2}:force_original_aspect_ratio=increase,"
+                   f"crop={width * 2}:{height * 2},setsar=1,"
+                   f"zoompan=z='{zoom[scene.motion]}':x='iw/2-iw/zoom/2':"
+                   f"y='ih/2-ih/zoom/2':d={frames}:s={width}x{height}:fps={FPS}")
+        stream = "0:v:0"
+    ffmpeg(*loop, "-protocol_whitelist", "file", "-i", asset, "-map", stream, "-vf", filters, "-frames:v", frames,
            "-an", *ENCODER, f"escena-{index:04}.mp4", cwd=work)
     return frames
 
 
-def finish(work, music, volume, soft):
+def finish(work, music, volume, soft, video_format):
     inputs = ["-f", "concat", "-safe", "1", "-i", "escenas.txt", "-i", "narracion.wav"]
     if music:
         inputs.extend(("-stream_loop", "-1", "-protocol_whitelist", "file", "-i", music))
@@ -198,7 +227,8 @@ def finish(work, music, volume, soft):
         video = ["-c:v", "copy", "-map", f"{index}:s:0", "-c:s", "mov_text",
                  "-metadata:s:s:0", "language=spa", "-disposition:s:0", "default"]
     else:
-        style = "FontSize=19,Outline=2,Shadow=0,Alignment=2,MarginL=22,MarginR=22,MarginV=65"
+        margin = 65 if video_format == "vertical" else 24
+        style = f"FontSize=19,Outline=2,Shadow=0,Alignment=2,MarginL=22,MarginR=22,MarginV={margin}"
         video = ["-vf", f"subtitles=subtitulos.srt:force_style='{style}'", *ENCODER]
     ffmpeg(*inputs, "-map", "0:v:0", *audio, *video, "-c:a", "aac", "-b:a", "128k",
            "-movflags", "+faststart", "video.mp4", cwd=work)
@@ -213,36 +243,38 @@ def render(args):
         raise ValueError(f"No existe la carpeta donde guardar: {output.parent}")
     require_program("ffmpeg")
     model = None
-    if any(prompt for _, prompt, _, _, _ in scenes):
+    if any(scene.visual == "prompt" for scene in scenes):
         if not args.modelo:
             raise ValueError("Las escenas con 'prompt' requieren --modelo o una imagen importada.")
         model = local_file(str(args.modelo), Path.cwd(), "Modelo")
         require_program("sd-cli")
-    if any(audio is None for _, _, _, _, audio in scenes):
+    if any(scene.audio is None for scene in scenes):
         if args.motor == "say":
             args.voz = select_mac_voice(args.voz)
         else:
             require_program("espeak-ng")
     width, height = PROFILES[args.calidad]
+    if args.formato == "horizontal":
+        width, height = height, width
     with tempfile.TemporaryDirectory(prefix=".pedro-ia-", dir=output.parent) as temp:
         work = Path(temp)
         entries, subtitles = [], []
         elapsed_frames = 0
         with wave.open(str(work / "narracion.wav"), "wb") as narration:
             narration.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
-            for index, (image, prompt, text, caption, audio) in enumerate(scenes):
+            for index, scene in enumerate(scenes):
                 print(f"Procesando escena {index + 1}/{len(scenes)}", flush=True)
-                image = image_for_scene(image, prompt, model, work)
-                audio = audio or synthesize(text, work, args)
-                frames = render_scene(image, audio, index, width, height, work, narration)
-                subtitles.extend(captions_for_scene(caption, elapsed_frames,
+                asset = generate_image(scene.asset, model, work) if scene.visual == "prompt" else scene.asset
+                audio = scene.audio or synthesize(scene.narration, work, args)
+                frames = render_scene(scene, asset, audio, index, width, height, work, narration)
+                subtitles.extend(captions_for_scene(scene.caption, elapsed_frames,
                                                     elapsed_frames + frames, len(subtitles) + 1))
                 elapsed_frames += frames
                 entries.append(f"file escena-{index:04}.mp4\nduration {frames / FPS:.9f}\n")
         (work / "escenas.txt").write_text("".join(entries), encoding="utf-8")
         (work / "subtitulos.srt").write_text("\n".join(subtitles), encoding="utf-8")
         print("Exportando MP4…", flush=True)
-        finish(work, music, volume, args.subtitulos_separables)
+        finish(work, music, volume, args.subtitulos_separables, args.formato)
         ready = work / "entrega"
         ready.mkdir()
         for name in ("video.mp4", "subtitulos.srt"):
@@ -299,13 +331,19 @@ def diagnose(args):
         image = work / "imagen.ppm"
         image.write_bytes(b"P6\n54 96\n255\n" + b"\x25\x55\x70" * (54 * 96))
         ffmpeg("-f", "lavfi", "-i", "sine=frequency=220:duration=0.3", work / "tono.wav")
+        scenes = [{"imagen": image.name, "narracion": "Esta es una prueba de voz en español."}]
+        if args.clips:
+            ffmpeg("-f", "lavfi", "-i", f"testsrc2=s=180x320:r={FPS}:d=1",
+                   "-c:v", "libx264", work / "movimiento.mp4")
+            scenes.append({"video": "movimiento.mp4", "ajuste_video": "bucle",
+                           "narracion": "Esta escena contiene un clip en movimiento."})
         project = work / "proyecto.json"
         project.write_text(json.dumps({
             "musica": "tono.wav",
-            "escenas": [{"imagen": image.name, "narracion": "Esta es una prueba de voz en español."}],
+            "escenas": scenes,
         }), encoding="utf-8")
         output = work / "resultado"
-        render(argparse.Namespace(proyecto=project, salida=output, calidad="540",
+        render(argparse.Namespace(proyecto=project, salida=output, calidad="540", formato="vertical",
                                   motor=args.motor, voz=args.voz, modelo=None,
                                   subtitulos_separables=False))
         probe_video(output / "video.mp4")
@@ -322,13 +360,16 @@ def main():
     engines = ("say", "espeak-ng")
     default_engine = "say" if platform.system() == "Darwin" else "espeak-ng"
     diagnostic = commands.add_parser("diagnostico", help="Prueba la instalación o inspecciona un MP4.")
-    diagnostic.add_argument("--video", help="Inspecciona un MP4 existente sin volver a renderizar.")
+    check = diagnostic.add_mutually_exclusive_group()
+    check.add_argument("--video", help="Inspecciona un MP4 existente sin volver a renderizar.")
+    check.add_argument("--clips", action="store_true", help="Incluye un clip de prueba en movimiento.")
     diagnostic.add_argument("--motor", choices=engines, default=default_engine)
     diagnostic.add_argument("--voz", help="Nombre o código de la voz.")
     export = commands.add_parser("render", help="Exporta video.mp4 y subtitulos.srt.")
     export.add_argument("proyecto", type=Path)
     export.add_argument("--salida", type=Path, required=True, help="Carpeta nueva.")
     export.add_argument("--calidad", choices=PROFILES, default="540")
+    export.add_argument("--formato", choices=("vertical", "horizontal"), default="vertical")
     export.add_argument("--motor", choices=engines, default="say")
     export.add_argument("--voz", help="Nombre de voz de say o código de eSpeak NG.")
     export.add_argument("--modelo", type=Path, help="Modelo local de Stable Diffusion.")

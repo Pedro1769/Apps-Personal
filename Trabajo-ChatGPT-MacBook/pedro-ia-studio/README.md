@@ -1,6 +1,6 @@
 # Pedro IA Studio
 
-Aplicación de terminal para componer vídeos verticales 9:16 a partir de escenas. Usa fotos locales o, de forma experimental, imágenes generadas por Stable Diffusion. Genera narración en español con una voz instalada o admite una grabación propia. Mezcla una pista musical local, crea subtítulos y exporta H.264/AAC en MP4 más un SRT. Durante la exportación funciona con dependencias y archivos locales, sin claves, cuentas ni API de pago.
+Aplicación de terminal para componer vídeos verticales 9:16 u horizontales 16:9 a partir de escenas. Usa clips de vídeo, fotos locales o, de forma experimental, imágenes generadas por Stable Diffusion. Genera narración en español con una voz instalada o admite una grabación propia. Mezcla una pista musical local, crea subtítulos y exporta H.264/AAC en MP4 más un SRT. Durante la exportación funciona con dependencias y archivos locales, sin claves, cuentas ni API de pago.
 
 ## Preparar macOS Big Sur
 
@@ -33,6 +33,31 @@ La carpeta de salida debe ser nueva. Contendrá `video.mp4` y `subtitulos.srt`. 
 - Para usar una grabación agrega `"audio": "medios/mi-voz.wav"` a la escena. El campo opcional `subtitulo` permite corregir el texto mostrado.
 - El volumen de la música se ajusta con `volumen_musica` de 0 a 1. La pista se repite hasta que termina el vídeo.
 - Para crear una pista de subtítulos seleccionable usa `--subtitulos-separables`. El modo predeterminado incrusta los subtítulos en la imagen.
+
+## Combinar clips e imágenes
+
+Guarda un clip, por ejemplo `medios/puerta.mp4`, y usa `video` en la escena que lo necesite. Un mismo guion puede mezclar clips, fotos y escenas con `prompt`.
+
+```json
+{
+  "escenas": [
+    {
+      "video": "medios/puerta.mp4",
+      "ajuste_video": "congelar",
+      "narracion": "Pedro volvió a tocar la puerta."
+    },
+    {
+      "imagen": "medios/camino.jpg",
+      "movimiento": "alejar",
+      "narracion": "Cuando por fin abrieron, lo vieron allí."
+    }
+  ]
+}
+```
+
+El clip empieza desde el inicio y se recorta al tiempo de la narración. Si dura menos que la escena, `congelar` conserva el último fotograma y `bucle` repite el clip. El audio del clip se descarta para que se escuchen la narración y la música del proyecto. Puedes importar un audio ya mezclado con ambiente mediante el campo `audio`. En escenas con imagen, `movimiento` admite `acercar`, `alejar` y `fijo`. Los clips se importan desde disco. La generación local a partir de un prompt sigue disponible para imágenes.
+
+Para un vídeo horizontal HD, añade `--formato horizontal --calidad 720` al comando de exportación. La resolución de ese perfil es 1280 × 720. Los episodios se componen escena por escena y no tienen un límite fijado por el formato Short. El tiempo de exportación y el espacio necesario dependen de la duración, los clips y la resolución.
 
 ## Generación local de imágenes
 
@@ -72,7 +97,9 @@ En el MacBook, ejecuta el diagnóstico desde esta carpeta:
 python3 studio.py diagnostico
 ```
 
-El diagnóstico muestra las versiones y la voz seleccionada. Luego genera una escena de prueba con voz, un tono de fondo y subtítulos. Comprueba el MP4 con ffprobe y borra los archivos temporales. Si ya exportaste tu propio vídeo, inspecciónalo sin repetir la exportación:
+El diagnóstico muestra las versiones y la voz seleccionada. Luego genera una escena de prueba con voz, un tono de fondo y subtítulos. Comprueba el MP4 con ffprobe y borra los archivos temporales. Para comprobar también el montaje de un clip, ejecuta `python3 studio.py diagnostico --clips`.
+
+Si ya exportaste tu propio vídeo, inspecciónalo sin repetir la exportación:
 
 ```bash
 python3 studio.py diagnostico --video salida-prueba/video.mp4

@@ -45,6 +45,44 @@ class RenderTest(unittest.TestCase):
         video = self.work / "entrega" / "video.mp4"
         return json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json", video))["streams"]
 
+    def test_imports_moving_clips_with_loop_and_freeze_in_horizontal_export(self):
+        clip = self.work / "clip con movimiento.mp4"
+        ffmpeg("-f", "lavfi", "-i", "color=red:s=128x96:r=24:d=0.5",
+               "-f", "lavfi", "-i", "color=blue:s=128x96:r=24:d=0.5",
+               "-f", "lavfi", "-i", "sine=frequency=2000:duration=1",
+               "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-map", "2:a",
+               "-c:v", "libx264", "-c:a", "aac", clip)
+        del self.data["musica"]
+        self.data["escenas"] = [
+            {"video": clip.name, "ajuste_video": "bucle", "narracion": "Un clip en bucle.", "audio": "voz.wav"},
+            {"video": clip.name, "narracion": "Un clip con pausa.", "audio": "voz.wav"},
+            {"imagen": "escena dos.jpg", "movimiento": "fijo", "narracion": "Una imagen.", "audio": "voz.wav"},
+        ]
+        result = self.execute("--formato", "horizontal", "--subtitulos-separables")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        picture, sound, captions = self.probe()
+        self.assertEqual((picture["width"], picture["height"]), (960, 540))
+        self.assertEqual(picture["nb_frames"], "99")
+        self.assertAlmostEqual(float(sound["duration"]), float(picture["duration"]), places=2)
+        self.assertEqual(captions["codec_name"], "mov_text")
+        video = self.work / "entrega" / "video.mp4"
+        # La primera escena vuelve a rojo. La segunda conserva su cuadro final azul.
+        for time, channel in (("0.125", 0), ("0.667", 2), ("1.125", 0),
+                              ("1.500", 0), ("2.000", 2), ("2.500", 2), ("2.875", 2)):
+            frame = subprocess.check_output([
+                "ffmpeg", "-v", "error", "-ss", time, "-i", str(video), "-frames:v", "1",
+                "-vf", "scale=2:2", "-pix_fmt", "rgb24", "-f", "rawvideo", "-threads", "1", "-",
+            ])
+            self.assertGreater(frame[channel], 220, f"Fotograma en {time} s")
+        # La narración tiene una cola de silencio mientras el audio del clip se descarta.
+        sound_tail = subprocess.run([
+            "ffmpeg", "-hide_banner", "-ss", "1.20", "-i", str(video), "-t", "0.08",
+            "-vn", "-af", "volumedetect", "-f", "null", "-",
+        ], capture_output=True, text=True, check=True)
+        peak = re.search(r"max_volume: (-?[\d.]+) dB", sound_tail.stderr)
+        self.assertIsNotNone(peak)
+        self.assertLess(float(peak[1]), -45)
+
     def test_render_burned_captions_and_looped_music(self):
         result = self.execute()
         self.assertEqual(result.returncode, 0, result.stderr)
