@@ -59,6 +59,27 @@ El clip empieza desde el inicio y se recorta al tiempo de la narración. Si dura
 
 Para un vídeo horizontal HD, añade `--formato horizontal --calidad 720` al comando de exportación. La resolución de ese perfil es 1280 × 720. Los episodios se componen escena por escena y no tienen un límite fijado por el formato Short. El tiempo de exportación y el espacio necesario dependen de la duración, los clips y la resolución.
 
+### Cambiar de plano mientras sigue la voz
+
+Una escena puede compartir su narración y subtítulos entre varios planos. En este ejemplo, el detalle empieza a los 1,2 s y la reacción a los 2,6 s de la misma escena.
+
+```json
+{
+  "escenas": [
+    {
+      "narracion": "Pedro volvió a tocar la puerta. Adentro, todos se quedaron en silencio.",
+      "planos": [
+        {"video": "medios/puerta.mp4", "hasta": 1.2},
+        {"video": "medios/golpe.mp4", "hasta": 2.6},
+        {"imagen": "medios/reaccion.jpg", "movimiento": "acercar"}
+      ]
+    }
+  ]
+}
+```
+
+Cada `hasta` es un tiempo acumulado desde el comienzo de esa escena. Los cortes deben ir en orden y ocurrir antes de que termine la escena. Se ajustan al fotograma más cercano a 24 fps. El último plano abarca el tiempo restante. Las escenas con un solo medio pueden seguir usando directamente `imagen`, `video` o `prompt`.
+
 ## Generación local de imágenes
 
 Cada escena admite un campo `imagen` o un campo `prompt`. Para probar una escena con `prompt`, instala un binario de `sd-cli` en PATH que admita `--backend cpu` y consigue un checkpoint local compatible con `-m`, por ejemplo uno completo de SD 1.5. La integración solicita 384 × 640, 20 pasos y dos hilos. Revisa la licencia de los pesos que elijas. El código y los pesos tienen licencias independientes.

@@ -130,6 +130,40 @@ class RenderTest(unittest.TestCase):
         self.assertIn("720 × 1280", verified)
         self.assertIn("pista de subtítulos seleccionable", verified)
 
+    def test_cuts_at_exact_frames_under_one_narration(self):
+        self.data = {"escenas": [{
+            "narracion": "Una narración para tres planos.", "audio": "voz.wav",
+            "planos": [
+                {"imagen": "escena uno.jpg", "hasta": 0.25},
+                {"imagen": "escena dos.jpg", "hasta": 0.75},
+                {"imagen": "escena uno.jpg"},
+            ],
+        }]}
+        result = self.execute("--subtitulos-separables")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        picture, sound, _ = self.probe()
+        self.assertEqual(picture["nb_frames"], "33")
+        self.assertAlmostEqual(float(sound["duration"]), 1.375, places=2)
+        video = self.work / "entrega" / "video.mp4"
+        for frame, channel in ((5, 0), (6, 2), (17, 2), (18, 0)):
+            pixels = subprocess.check_output([
+                "ffmpeg", "-v", "error", "-i", str(video), "-frames:v", "1",
+                "-vf", f"select=eq(n\\,{frame}),scale=2:2",
+                "-pix_fmt", "rgb24", "-f", "rawvideo", "-threads", "1", "-",
+            ])
+            self.assertGreater(pixels[channel], 220, f"Fotograma {frame}")
+        srt = (self.work / "entrega" / "subtitulos.srt").read_text(encoding="utf-8")
+        self.assertEqual(srt, "1\n00:00:00,000 --> 00:00:01,375\nUna narración para tres planos.\n")
+
+    def test_rejects_a_cut_after_the_narration(self):
+        scene = self.data["escenas"][0]
+        image = scene.pop("imagen")
+        scene["planos"] = [{"imagen": image, "hasta": 2}, {"imagen": image}]
+        result = self.execute()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("antes del final de la escena", result.stderr)
+        self.assertFalse((self.work / "entrega").exists())
+
     def test_missing_file_leaves_no_delivery(self):
         self.data["escenas"][0]["imagen"] = "no-existe.jpg"
         result = self.execute()

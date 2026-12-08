@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import textwrap
-from typing import Optional, Union
+from typing import Optional, Tuple, Union
 import wave
 
 
@@ -24,13 +24,19 @@ ENCODER = ("-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
 
 
 @dataclass(frozen=True)
-class Scene:
+class Shot:
     visual: str
     asset: Union[Path, str]
+    motion: str
+    end_frame: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class Scene:
+    shots: Tuple[Shot, ...]
     narration: str
     caption: str
     audio: Optional[Path]
-    motion: str
 
 
 def run(*args, cwd=None):
@@ -61,6 +67,53 @@ def normalize_text(value, label):
     return " ".join(value.split())
 
 
+def load_shot(data, base, label, end_frame=None):
+    visuals = [key for key in ("imagen", "prompt", "video") if data.get(key) is not None]
+    if len(visuals) != 1:
+        raise ValueError(f"{label}: indica exactamente uno de 'imagen', 'prompt' o 'video'.")
+    visual = visuals[0]
+    asset = normalize_text(data[visual], label) if visual == "prompt" else local_file(data[visual], base, label)
+    if visual == "video":
+        motion = data.get("ajuste_video", "congelar")
+        if motion not in ("congelar", "bucle") or "movimiento" in data:
+            raise ValueError(f"{label}: usa 'ajuste_video' con 'congelar' o 'bucle'.")
+    else:
+        motion = data.get("movimiento", "acercar")
+        if motion not in ("acercar", "alejar", "fijo") or "ajuste_video" in data:
+            raise ValueError(f"{label}: usa 'movimiento' con 'acercar', 'alejar' o 'fijo'.")
+    return Shot(visual, asset, motion, end_frame)
+
+
+def load_shots(scene, base, label):
+    if "planos" not in scene:
+        return (load_shot(scene, base, label),)
+    if any(key in scene for key in ("imagen", "video", "prompt", "movimiento", "ajuste_video")):
+        raise ValueError(f"{label}: pon los medios y el movimiento dentro de cada plano.")
+    raw = scene["planos"]
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f"{label}: 'planos' debe ser una lista con al menos un plano.")
+    shots = []
+    previous = 0
+    for number, shot in enumerate(raw, 1):
+        name = f"{label}, plano {number}"
+        if not isinstance(shot, dict):
+            raise ValueError(f"{name}: se esperaba un objeto JSON.")
+        end_frame = None
+        if number < len(raw):
+            seconds = shot.get("hasta")
+            if (type(seconds) not in (int, float) or seconds <= 0
+                    or (type(seconds) is float and not math.isfinite(seconds * FPS))):
+                raise ValueError(f"{name}: 'hasta' debe indicar un segundo positivo de la escena.")
+            end_frame = round(seconds * FPS)
+            if end_frame <= previous:
+                raise ValueError(f"{name}: 'hasta' debe caer al menos un fotograma después del corte anterior.")
+            previous = end_frame
+        elif "hasta" in shot:
+            raise ValueError(f"{name}: el último plano se extiende hasta el final de la narración. Omite 'hasta'.")
+        shots.append(load_shot(shot, base, name, end_frame))
+    return tuple(shots)
+
+
 def load_project(path):
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("escenas"), list) or not data["escenas"]:
@@ -77,21 +130,8 @@ def load_project(path):
             raise ValueError(f"{label}: se esperaba un objeto JSON.")
         narration = normalize_text(scene.get("narracion"), f"{label}, narración")
         caption = normalize_text(scene.get("subtitulo", narration), f"{label}, subtítulo")
-        visuals = [key for key in ("imagen", "prompt", "video") if scene.get(key) is not None]
-        if len(visuals) != 1:
-            raise ValueError(f"{label}: indica exactamente uno de 'imagen', 'prompt' o 'video'.")
-        visual = visuals[0]
-        asset = normalize_text(scene[visual], label) if visual == "prompt" else local_file(scene[visual], base, label)
         audio = local_file(scene["audio"], base, label) if scene.get("audio") is not None else None
-        if visual == "video":
-            motion = scene.get("ajuste_video", "congelar")
-            if motion not in ("congelar", "bucle") or "movimiento" in scene:
-                raise ValueError(f"{label}: usa 'ajuste_video' con 'congelar' o 'bucle'.")
-        else:
-            motion = scene.get("movimiento", "acercar")
-            if motion not in ("acercar", "alejar", "fijo") or "ajuste_video" in scene:
-                raise ValueError(f"{label}: usa 'movimiento' con 'acercar', 'alejar' o 'fijo'.")
-        scenes.append(Scene(visual, asset, narration, caption, audio, motion))
+        scenes.append(Scene(load_shots(scene, base, label), narration, caption, audio))
     return scenes, music, volume
 
 
@@ -140,6 +180,7 @@ def synthesize(text, work, args):
 
 def generate_image(prompt, model, work):
     output = work / "imagen.png"
+    output.unlink(missing_ok=True)
     run("sd-cli", "-m", model, "--backend", "cpu", "-t", "2", "-W", "384", "-H", "640",
         "--steps", "20", "-p", f"Photorealistic photograph, realistic lighting, {prompt}",
         "-n", "cartoon, illustration, text, watermark", "-o", output, cwd=work)
@@ -175,7 +216,7 @@ def captions_for_scene(text, start_frame, end_frame, number):
         number += 1
 
 
-def render_scene(scene, asset, audio, index, width, height, work, narration):
+def append_narration(audio, index, work, narration):
     normalized = work / "normalizada.wav"
     ffmpeg("-protocol_whitelist", "file", "-i", audio, "-map", "0:a:0", "-ac", "1", "-ar", SAMPLE_RATE,
            "-c:a", "pcm_s16le", normalized)
@@ -190,9 +231,13 @@ def render_scene(scene, asset, audio, index, width, height, work, narration):
                 break
             narration.writeframesraw(chunk)
     narration.writeframesraw(b"\0\0" * (frames * SAMPLES_PER_FRAME - sample_count))
+    return frames
+
+
+def render_shot(shot, asset, filename, frames, width, height, work):
     loop = []
-    if scene.visual == "video":
-        if scene.motion == "bucle":
+    if shot.visual == "video":
+        if shot.motion == "bucle":
             loop = ["-stream_loop", "-1"]
         filters = (f"setpts=PTS-STARTPTS,fps={FPS}:round=up,"
                    f"scale={width}:{height}:force_original_aspect_ratio=increase,"
@@ -204,12 +249,11 @@ def render_scene(scene, asset, audio, index, width, height, work, narration):
         # Trabaja al doble de la resolución final para suavizar el zoom.
         filters = (f"scale={width * 2}:{height * 2}:force_original_aspect_ratio=increase,"
                    f"crop={width * 2}:{height * 2},setsar=1,"
-                   f"zoompan=z='{zoom[scene.motion]}':x='iw/2-iw/zoom/2':"
+                   f"zoompan=z='{zoom[shot.motion]}':x='iw/2-iw/zoom/2':"
                    f"y='ih/2-ih/zoom/2':d={frames}:s={width}x{height}:fps={FPS}")
         stream = "0:v:0"
     ffmpeg(*loop, "-protocol_whitelist", "file", "-i", asset, "-map", stream, "-vf", filters, "-frames:v", frames,
-           "-an", *ENCODER, f"escena-{index:04}.mp4", cwd=work)
-    return frames
+           "-an", *ENCODER, filename, cwd=work)
 
 
 def finish(work, music, volume, soft, video_format):
@@ -243,7 +287,7 @@ def render(args):
         raise ValueError(f"No existe la carpeta donde guardar: {output.parent}")
     require_program("ffmpeg")
     model = None
-    if any(scene.visual == "prompt" for scene in scenes):
+    if any(shot.visual == "prompt" for scene in scenes for shot in scene.shots):
         if not args.modelo:
             raise ValueError("Las escenas con 'prompt' requieren --modelo o una imagen importada.")
         model = local_file(str(args.modelo), Path.cwd(), "Modelo")
@@ -264,13 +308,23 @@ def render(args):
             narration.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
             for index, scene in enumerate(scenes):
                 print(f"Procesando escena {index + 1}/{len(scenes)}", flush=True)
-                asset = generate_image(scene.asset, model, work) if scene.visual == "prompt" else scene.asset
                 audio = scene.audio or synthesize(scene.narration, work, args)
-                frames = render_scene(scene, asset, audio, index, width, height, work, narration)
+                frames = append_narration(audio, index, work, narration)
+                start = 0
+                for number, shot in enumerate(scene.shots, 1):
+                    end = frames if shot.end_frame is None else shot.end_frame
+                    if shot.end_frame is not None and end >= frames:
+                        raise ValueError(f"Escena {index + 1}, plano {number}: el corte 'hasta' debe ocurrir "
+                                         f"antes del final de la escena ({frames / FPS:.2f} s).")
+                    shot_frames = end - start
+                    asset = generate_image(shot.asset, model, work) if shot.visual == "prompt" else shot.asset
+                    filename = f"escena-{index:04}-plano-{number:04}.mp4"
+                    render_shot(shot, asset, filename, shot_frames, width, height, work)
+                    entries.append(f"file {filename}\nduration {shot_frames / FPS:.9f}\n")
+                    start = end
                 subtitles.extend(captions_for_scene(scene.caption, elapsed_frames,
                                                     elapsed_frames + frames, len(subtitles) + 1))
                 elapsed_frames += frames
-                entries.append(f"file escena-{index:04}.mp4\nduration {frames / FPS:.9f}\n")
         (work / "escenas.txt").write_text("".join(entries), encoding="utf-8")
         (work / "subtitulos.srt").write_text("\n".join(subtitles), encoding="utf-8")
         print("Exportando MP4…", flush=True)
@@ -335,8 +389,13 @@ def diagnose(args):
         if args.clips:
             ffmpeg("-f", "lavfi", "-i", f"testsrc2=s=180x320:r={FPS}:d=1",
                    "-c:v", "libx264", work / "movimiento.mp4")
-            scenes.append({"video": "movimiento.mp4", "ajuste_video": "bucle",
-                           "narracion": "Esta escena contiene un clip en movimiento."})
+            scenes.append({
+                "narracion": "Esta escena cambia de plano mientras continúa la narración.",
+                "planos": [
+                    {"video": "movimiento.mp4", "ajuste_video": "bucle", "hasta": 1.5},
+                    {"imagen": image.name, "movimiento": "alejar"},
+                ],
+            })
         project = work / "proyecto.json"
         project.write_text(json.dumps({
             "musica": "tono.wav",
