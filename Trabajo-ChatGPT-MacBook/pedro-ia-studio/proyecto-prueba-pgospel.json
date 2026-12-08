@@ -1,0 +1,15 @@
+{
+  "volumen_musica": 0,
+  "escenas": [
+    {
+      "imagen": "medios/amanecer.jpg",
+      "movimiento": "acercar",
+      "narracion": "Aquella mañana, Samaria seguía encerrada por el hambre. Pero fuera de sus murallas, cuatro hombres rechazados estaban a punto de descubrir lo que nadie imaginaba."
+    },
+    {
+      "imagen": "medios/camino.jpg",
+      "movimiento": "alejar",
+      "narracion": "El Señor había hecho que el ejército enemigo oyera estruendo de carros y caballos. Ellos huyeron. Y quienes parecían no tener nada que ofrecer encontraron la noticia que salvaría a toda una ciudad. Segunda de Reyes, capítulo siete."
+    }
+  ]
+}
