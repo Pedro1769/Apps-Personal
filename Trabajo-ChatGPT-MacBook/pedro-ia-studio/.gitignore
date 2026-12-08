@@ -1,0 +1,7 @@
+.venv/
+.pruebas/
+__pycache__/
+modelos/
+medios/
+proyecto.local.json
+salida*/

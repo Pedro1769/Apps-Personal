@@ -1,0 +1,14 @@
+{
+  "musica": "medios/musica.mp3",
+  "volumen_musica": 0.15,
+  "escenas": [
+    {
+      "imagen": "medios/amanecer.jpg",
+      "narracion": "Antes de que el pueblo despertara, alguien ya estaba en camino."
+    },
+    {
+      "imagen": "medios/camino.jpg",
+      "narracion": "A veces la fe se parece a ese primer paso que das sin saber qué encontrarás."
+    }
+  ]
+}

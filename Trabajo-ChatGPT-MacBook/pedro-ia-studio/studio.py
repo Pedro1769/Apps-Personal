@@ -1,0 +1,288 @@
+"""Pedro IA Studio, editor local de vídeos narrados."""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import wave
+
+
+FPS = 24
+SAMPLE_RATE = 48000
+SAMPLES_PER_FRAME = SAMPLE_RATE // FPS
+PROFILES = {"540": (540, 960), "720": (720, 1280)}
+ENCODER = ("-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+           "-threads", "2", "-pix_fmt", "yuv420p", "-video_track_timescale", "24000")
+
+
+def run(*args, cwd=None):
+    return subprocess.run(
+        [str(arg) for arg in args], cwd=cwd, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        encoding="utf-8", errors="replace", check=True,
+    ).stdout
+
+
+def ffmpeg(*args, cwd=None):
+    return run("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+               "-filter_threads", "2", "-filter_complex_threads", "2", *args, cwd=cwd)
+
+
+def local_file(value, base, label):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} debe indicar un archivo local.")
+    path = (base / value).resolve()
+    if not path.is_file():
+        raise ValueError(f"{label}: falta el archivo {path}")
+    return path
+
+
+def normalize_text(value, label):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} debe contener texto.")
+    return " ".join(value.split())
+
+
+def load_project(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("escenas"), list) or not data["escenas"]:
+        raise ValueError("El proyecto necesita una lista 'escenas' con al menos una escena.")
+    base = path.resolve().parent
+    music = local_file(data["musica"], base, "Música") if data.get("musica") is not None else None
+    volume = data.get("volumen_musica", 0.15)
+    if type(volume) not in (int, float) or not 0 <= volume <= 1:
+        raise ValueError("'volumen_musica' debe estar entre 0 y 1.")
+    scenes = []
+    for number, scene in enumerate(data["escenas"], 1):
+        label = f"Escena {number}"
+        if not isinstance(scene, dict):
+            raise ValueError(f"{label}: se esperaba un objeto JSON.")
+        narration = normalize_text(scene.get("narracion"), f"{label}, narración")
+        caption = normalize_text(scene.get("subtitulo", narration), f"{label}, subtítulo")
+        if (scene.get("imagen") is None) == (scene.get("prompt") is None):
+            raise ValueError(f"{label}: indica exactamente una 'imagen' o un 'prompt'.")
+        image = local_file(scene["imagen"], base, label) if scene.get("imagen") is not None else None
+        prompt = normalize_text(scene["prompt"], label) if image is None else None
+        audio = local_file(scene["audio"], base, label) if scene.get("audio") is not None else None
+        scenes.append((image, prompt, narration, caption, audio))
+    return scenes, music, volume
+
+
+def require_program(name):
+    program = shutil.which(name)
+    if not program:
+        raise ValueError(f"No encuentro {name}. Consulta la instalación en README.md.")
+    return program
+
+
+def mac_voices():
+    require_program("say")
+    voices = []
+    for line in run("say", "-v", "?").splitlines():
+        match = re.match(r"^\s*(.+?)\s+(es[_-][\w-]+)\s+#", line)
+        if match:
+            voices.append(match.groups())
+    return voices
+
+
+def select_mac_voice(voice):
+    voices = mac_voices()
+    if voice:
+        if not any(name == voice for name, _ in voices):
+            raise ValueError("La voz indicada no figura entre las voces españolas de «voces».")
+        return voice
+    for name, locale in voices:
+        if locale.lower() in {"es_mx", "es-mx", "es_419", "es-419", "es_co", "es-co"}:
+            return name
+    if voices:
+        return voices[0][0]
+    raise ValueError("Instala una voz en español en Accesibilidad o añade audio grabado a cada escena.")
+
+
+def synthesize(text, work, args):
+    script = work / "narracion.txt"
+    script.write_text(text, encoding="utf-8")
+    if args.motor == "say":
+        output = work / "voz.aiff"
+        run("say", "-v", args.voz, "-r", "158", "-f", script, "-o", output)
+    else:
+        output = work / "voz.wav"
+        run("espeak-ng", "-v", args.voz or "es-419", "-s", "150", "-f", script, "-w", output)
+    return output
+
+
+def image_for_scene(image, prompt, model, work):
+    if image:
+        return image
+    output = work / "imagen.png"
+    run("sd-cli", "-m", model, "--backend", "cpu", "-t", "2", "-W", "384", "-H", "640",
+        "--steps", "20", "-p", f"Photorealistic photograph, realistic lighting, {prompt}",
+        "-n", "cartoon, illustration, text, watermark", "-o", output, cwd=work)
+    if not output.is_file() or not output.stat().st_size:
+        raise ValueError("sd-cli terminó sin generar la imagen.")
+    return output
+
+
+def timestamp(milliseconds):
+    seconds, ms = divmod(milliseconds, 1000)
+    minutes, sec = divmod(seconds, 60)
+    hours, minute = divmod(minutes, 60)
+    return f"{hours:02}:{minute:02}:{sec:02},{ms:03}"
+
+
+def captions_for_scene(text, start_frame, end_frame, number):
+    lines = textwrap.wrap(text, width=32, break_on_hyphens=False)
+    cards = ["\n".join(lines[i:i + 2]) for i in range(0, len(lines), 2)]
+    weights = [len(card.split()) for card in cards]
+    start = round(start_frame * 1000 / FPS)
+    end = round(end_frame * 1000 / FPS)
+    elapsed = 0
+    total = sum(weights)
+    for card, weight in zip(cards, weights):
+        card_start = start + (end - start) * elapsed // total
+        elapsed += weight
+        card_end = start + (end - start) * elapsed // total
+        if card_end <= card_start:
+            raise ValueError("El audio es demasiado breve para el subtítulo de esa escena.")
+        # Evita que el texto del guion se interprete como HTML o etiquetas ASS.
+        card = card.translate(str.maketrans("<>{}", "‹›❴❵"))
+        yield f"{number}\n{timestamp(card_start)} --> {timestamp(card_end)}\n{card}\n"
+        number += 1
+
+
+def render_scene(image, audio, index, width, height, work, narration):
+    normalized = work / "normalizada.wav"
+    ffmpeg("-protocol_whitelist", "file", "-i", audio, "-map", "0:a:0", "-ac", "1", "-ar", SAMPLE_RATE,
+           "-c:a", "pcm_s16le", normalized)
+    with wave.open(str(normalized), "rb") as voice:
+        sample_count = voice.getnframes()
+        if not sample_count:
+            raise ValueError(f"Escena {index + 1}: el audio está vacío.")
+        frames = math.ceil((sample_count + SAMPLE_RATE // 4) / SAMPLES_PER_FRAME)
+        while True:
+            chunk = voice.readframes(SAMPLE_RATE)
+            if not chunk:
+                break
+            narration.writeframesraw(chunk)
+    narration.writeframesraw(b"\0\0" * (frames * SAMPLES_PER_FRAME - sample_count))
+    # El recorte se prepara al doble de resolución para suavizar el zoom.
+    filters = (
+        f"scale={width * 2}:{height * 2}:force_original_aspect_ratio=increase,"
+        f"crop={width * 2}:{height * 2},setsar=1,"
+        f"zoompan=z='1+0.07*on/{max(frames - 1, 1)}':x='iw/2-iw/zoom/2':"
+        f"y='ih/2-ih/zoom/2':d={frames}:s={width}x{height}:fps={FPS}"
+    )
+    ffmpeg("-protocol_whitelist", "file", "-i", image, "-map", "0:v:0", "-vf", filters, "-frames:v", frames,
+           "-an", *ENCODER, f"escena-{index:04}.mp4", cwd=work)
+    return frames
+
+
+def finish(work, music, volume, soft):
+    inputs = ["-f", "concat", "-safe", "1", "-i", "escenas.txt", "-i", "narracion.wav"]
+    if music:
+        inputs.extend(("-stream_loop", "-1", "-protocol_whitelist", "file", "-i", music))
+        audio = ["-filter_complex",
+                 f"[2:a:0]volume={volume}[m];[1:a:0][m]amix=inputs=2:duration=first:normalize=0,"
+                 "alimiter=limit=0.95:level=false:latency=true[a]", "-map", "[a]"]
+    else:
+        audio = ["-map", "1:a:0"]
+    if soft:
+        index = 3 if music else 2
+        inputs.extend(("-i", "subtitulos.srt"))
+        video = ["-c:v", "copy", "-map", f"{index}:s:0", "-c:s", "mov_text",
+                 "-metadata:s:s:0", "language=spa", "-disposition:s:0", "default"]
+    else:
+        style = "FontSize=19,Outline=2,Shadow=0,Alignment=2,MarginL=22,MarginR=22,MarginV=65"
+        video = ["-vf", f"subtitles=subtitulos.srt:force_style='{style}'", *ENCODER]
+    ffmpeg(*inputs, "-map", "0:v:0", *audio, *video, "-c:a", "aac", "-b:a", "128k",
+           "-movflags", "+faststart", "video.mp4", cwd=work)
+
+
+def render(args):
+    scenes, music, volume = load_project(args.proyecto)
+    output = args.salida.absolute()
+    if output.exists() or output.is_symlink():
+        raise ValueError(f"La carpeta de salida ya existe: {output}")
+    if not output.parent.is_dir():
+        raise ValueError(f"No existe la carpeta donde guardar: {output.parent}")
+    require_program("ffmpeg")
+    model = None
+    if any(prompt for _, prompt, _, _, _ in scenes):
+        if not args.modelo:
+            raise ValueError("Las escenas con 'prompt' requieren --modelo o una imagen importada.")
+        model = local_file(str(args.modelo), Path.cwd(), "Modelo")
+        require_program("sd-cli")
+    if any(audio is None for _, _, _, _, audio in scenes):
+        if args.motor == "say":
+            args.voz = select_mac_voice(args.voz)
+        else:
+            require_program("espeak-ng")
+    width, height = PROFILES[args.calidad]
+    with tempfile.TemporaryDirectory(prefix=".pedro-ia-", dir=output.parent) as temp:
+        work = Path(temp)
+        entries, subtitles = [], []
+        elapsed_frames = 0
+        with wave.open(str(work / "narracion.wav"), "wb") as narration:
+            narration.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+            for index, (image, prompt, text, caption, audio) in enumerate(scenes):
+                print(f"Procesando escena {index + 1}/{len(scenes)}", flush=True)
+                image = image_for_scene(image, prompt, model, work)
+                audio = audio or synthesize(text, work, args)
+                frames = render_scene(image, audio, index, width, height, work, narration)
+                subtitles.extend(captions_for_scene(caption, elapsed_frames,
+                                                    elapsed_frames + frames, len(subtitles) + 1))
+                elapsed_frames += frames
+                entries.append(f"file escena-{index:04}.mp4\nduration {frames / FPS:.9f}\n")
+        (work / "escenas.txt").write_text("".join(entries), encoding="utf-8")
+        (work / "subtitulos.srt").write_text("\n".join(subtitles), encoding="utf-8")
+        print("Exportando MP4…", flush=True)
+        finish(work, music, volume, args.subtitulos_separables)
+        ready = work / "entrega"
+        ready.mkdir()
+        for name in ("video.mp4", "subtitulos.srt"):
+            (work / name).rename(ready / name)
+        output.mkdir()
+        try:
+            for name in ("video.mp4", "subtitulos.srt"):
+                os.replace(ready / name, output / name)
+        except OSError:
+            for name in ("video.mp4", "subtitulos.srt"):
+                (output / name).unlink(missing_ok=True)
+            output.rmdir()
+            raise
+    print(f"Vídeo y subtítulos guardados en {output}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="comando", required=True)
+    commands.add_parser("voces", help="Lista las voces españolas instaladas en macOS.")
+    export = commands.add_parser("render", help="Exporta video.mp4 y subtitulos.srt.")
+    export.add_argument("proyecto", type=Path)
+    export.add_argument("--salida", type=Path, required=True, help="Carpeta nueva.")
+    export.add_argument("--calidad", choices=PROFILES, default="540")
+    export.add_argument("--motor", choices=("say", "espeak-ng"), default="say")
+    export.add_argument("--voz", help="Nombre de voz de say o código de eSpeak NG.")
+    export.add_argument("--modelo", type=Path, help="Modelo local de Stable Diffusion.")
+    export.add_argument("--subtitulos-separables", action="store_true",
+                        help="Añade una pista seleccionable al MP4 en lugar de grabar el texto.")
+    args = parser.parse_args()
+    try:
+        if args.comando == "voces":
+            for name, locale in mac_voices():
+                print(f"{name}  ({locale})")
+        else:
+            render(args)
+    except subprocess.CalledProcessError as exc:
+        parser.exit(1, f"Error en {exc.cmd[0]}: {exc.stderr.strip() or f'código {exc.returncode}'}\n")
+    except (OSError, ValueError, wave.Error) as exc:
+        parser.exit(1, f"Error: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

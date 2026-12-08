@@ -1,0 +1,75 @@
+# Pedro IA Studio
+
+Aplicación de terminal para componer vídeos verticales 9:16 a partir de escenas. Usa fotos locales o, de forma experimental, imágenes generadas por Stable Diffusion. Genera narración en español con una voz instalada o admite una grabación propia. Mezcla una pista musical local, crea subtítulos y exporta H.264/AAC en MP4 más un SRT. Durante la exportación funciona con dependencias y archivos locales, sin claves, cuentas ni API de pago.
+
+## Preparar macOS Big Sur
+
+1. Usa Python 3.9 o posterior. Hay instaladores universal2 de Python 3.12 para Intel. [Python.org](https://www.python.org/downloads/macos/)
+2. Instala FFmpeg con **libx264**, **AAC** y **libass**. MacPorts ofrece un instalador para Big Sur y un port para FFmpeg. Comprueba los componentes de tu instalación con los comandos de abajo. [MacPorts para Big Sur](https://www.macports.org/install.php) · [Port de FFmpeg](https://ports.macports.org/port/ffmpeg/)
+3. Instala una voz española en las preferencias de Accesibilidad si el listado de voces está vacío. La aplicación intenta seleccionar primero una voz latinoamericana si hay una disponible. También puedes proporcionar un audio por escena. [Guía de Accesibilidad de macOS](https://support.apple.com/es-co/guide/mac-help/welcome/mac)
+
+```bash
+python3 --version
+ffmpeg -hide_banner -encoders | grep -E 'libx264|[[:space:]]aac[[:space:]]'
+ffmpeg -hide_banner -filters | grep subtitles
+python3 studio.py voces
+```
+
+El MacBook Pro Mid 2012 está fuera de la lista oficial de Apple para Big Sur. El perfil de entrada es 540 × 960 a 24 fps, con dos hilos para codificación y filtros. El perfil 720 × 1280 se activa con `--calidad 720`. El rendimiento y la compatibilidad efectiva en ese Mac siguen pendientes de una prueba en el equipo. [Especificaciones de Apple](https://support.apple.com/es-lamr/111980)
+
+## Generar el primer vídeo
+
+Coloca dos fotos en `medios/amanecer.jpg` y `medios/camino.jpg` y una pista musical en `medios/musica.mp3`. Para trabajar sin música, elimina la clave `musica` del proyecto. Las rutas del JSON se interpretan desde la carpeta donde guardaste ese archivo.
+
+```bash
+cp proyecto.ejemplo.json proyecto.local.json
+python3 studio.py render proyecto.local.json --salida salida-prueba
+```
+
+La carpeta de salida debe ser nueva. Contendrá `video.mp4` y `subtitulos.srt`. Cada escena arranca directamente con su imagen, aplica un zoom suave y dura lo que mide su audio, más aproximadamente 0,25 s de pausa. Los subtítulos se dividen en bloques de hasta dos líneas y distribuyen el tiempo de cada escena según la longitud de cada bloque. La sincronización es por escena, con estimación dentro de cada escena.
+
+- Para elegir voz de macOS ejecuta `python3 studio.py voces` y añade `--voz "Nombre de la voz"` al comando de exportación.
+- Para sintetizar con eSpeak NG local instala el binario y añade `--motor espeak-ng`. El idioma predeterminado es `es-419`. [Port de eSpeak NG](https://ports.macports.org/port/espeak-ng/) · [Idiomas de eSpeak NG](https://github.com/espeak-ng/espeak-ng/blob/master/docs/languages.md)
+- Para usar una grabación agrega `"audio": "medios/mi-voz.wav"` a la escena. El campo opcional `subtitulo` permite corregir el texto mostrado.
+- El volumen de la música se ajusta con `volumen_musica` de 0 a 1. La pista se repite hasta que termina el vídeo.
+- Para crear una pista de subtítulos seleccionable usa `--subtitulos-separables`. El modo predeterminado incrusta los subtítulos en la imagen.
+
+## Generación local de imágenes
+
+Cada escena admite un campo `imagen` o un campo `prompt`. Para probar una escena con `prompt`, instala un binario de `sd-cli` en PATH que admita `--backend cpu` y consigue un checkpoint local compatible con `-m`, por ejemplo uno completo de SD 1.5. La integración solicita 384 × 640, 20 pasos y dos hilos. Revisa la licencia de los pesos que elijas. El código y los pesos tienen licencias independientes.
+
+```json
+{
+  "escenas": [
+    {
+      "prompt": "An empty rural road at dawn, natural light, documentary photography",
+      "narracion": "Antes de que el pueblo despertara, alguien ya estaba en camino."
+    }
+  ]
+}
+```
+
+```bash
+python3 studio.py render proyecto.local.json --modelo modelos/sd15.safetensors --salida salida-ia
+```
+
+La aplicación solicita un estilo fotográfico. La calidad visual, el tiempo de generación, el consumo de memoria y la disponibilidad de una compilación compatible con el Intel de 2012 quedan por medir. Usa fotos importadas para el flujo que ya se probó. [CLI de stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp/blob/master/examples/cli/README.md) · [Configuración de CPU](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/guides/backend.md) · [Modelos SD compatibles](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/sd.md)
+
+## Decisiones técnicas
+
+| Tecnología | Decisión |
+| --- | --- |
+| FFmpeg | Motor de vídeo y audio. Se probó con FFmpeg 7.1.5 en Linux. El modo de subtítulos incrustados usa libass. [Documentación](https://ffmpeg.org/ffmpeg-filters.html) |
+| `say` y eSpeak NG | La voz de macOS es el motor predeterminado. eSpeak NG es una opción abierta y ligera, con voz sintética. |
+| Piper | Sus modelos incluyen español de México. La edición actual usa `say` y eSpeak NG. [Voces de Piper](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/VOICES.md) |
+| stable-diffusion.cpp | Integración local experimental para escenas con prompt. El modo CPU está documentado por el proyecto. |
+
+## Pruebas
+
+```bash
+python3 -m unittest -v
+```
+
+Las pruebas requieren FFmpeg y ffprobe en PATH. La prueba de síntesis automática requiere además eSpeak NG. Las imágenes de las pruebas son patrones de color que permiten comprobar cada escena y detectar un fotograma inicial vacío. El flujo con fotos propias se ejecuta con el proyecto de ejemplo.
+
+Resultado registrado el 8 de diciembre de 2026: **7 pruebas aprobadas** en Linux x86-64 con Python 3.12.16, FFmpeg 7.1.5 y eSpeak NG 1.53.0. Se verificaron los dos perfiles, los formatos de salida, los subtítulos incrustados y seleccionables, la música en bucle y la síntesis en español latinoamericano. La validación con pesos reales de Stable Diffusion y la ejecución con `say` en Big Sur siguen pendientes.
