@@ -1,0 +1,15 @@
+{
+  "volumen_musica": 0,
+  "escenas": [
+    {
+      "imagen": "medios/amanecer.jpg",
+      "accion": "Cinematic wide shot at dawn. The camera glides slowly forward over the landscape as clouds and dust move naturally. Realistic atmospheric depth, physically coherent motion, no text, no cuts.",
+      "narracion": "Aquella mañana, Samaria seguía sitiada. Pero Dios ya había comenzado a actuar donde nadie podía verlo."
+    },
+    {
+      "imagen": "medios/camino.jpg",
+      "accion": "A cinematic tracking shot along the ancient dusty road. Wind sweeps dust across the foreground, the camera moves forward with realistic perspective and depth, natural light, real physical motion, no text, no cuts.",
+      "narracion": "Fuera de los muros, cuatro hombres marginados caminaron hacia un campamento que encontraron vacío. El Señor había hecho escuchar al enemigo estruendo de carros y caballos."
+    }
+  ]
+}
