@@ -14,6 +14,8 @@ import textwrap
 from typing import Optional, Tuple, Union
 import wave
 
+from comfy import render_clip
+
 
 FPS = 24
 SAMPLE_RATE = 48000
@@ -366,6 +368,16 @@ def probe_video(video):
         print("Se detectó una pista de subtítulos seleccionable.")
 
 
+def validate_clip(path):
+    result = json.loads(run("ffprobe", "-v", "error", "-protocol_whitelist", "file",
+                            "-select_streams", "V:0", "-count_packets",
+                            "-show_entries", "stream=nb_read_packets:format=format_name", "-of", "json", path))
+    streams = result.get("streams", [])
+    if ("mp4" not in result.get("format", {}).get("format_name", "").split(",")
+            or not streams or int(streams[0].get("nb_read_packets", 0)) < 2):
+        raise ValueError("ComfyUI no devolvió un MP4 con varios fotogramas de vídeo.")
+
+
 def diagnose(args):
     print(f"Sistema: {platform.system()} {platform.mac_ver()[0] or platform.release()} "
           f"({platform.machine()}). Python {platform.python_version()}.")
@@ -424,6 +436,12 @@ def main():
     check.add_argument("--clips", action="store_true", help="Incluye un clip de prueba en movimiento.")
     diagnostic.add_argument("--motor", choices=engines, default=default_engine)
     diagnostic.add_argument("--voz", help="Nombre o código de la voz.")
+    clip = commands.add_parser("generar-clip", help="Ejecuta un flujo de vídeo en tu servidor ComfyUI.")
+    clip.add_argument("flujo", type=Path, help="Flujo JSON guardado por ComfyUI en formato API.")
+    clip.add_argument("--salida", type=Path, required=True, help="Ruta nueva para el MP4.")
+    clip.add_argument("--servidor", default="http://127.0.0.1:8188", help="Dirección HTTP de ComfyUI.")
+    clip.add_argument("--nodo-salida", help="Identificador del nodo que guarda el MP4.")
+    clip.add_argument("--espera", type=float, default=1800, help="Tiempo máximo de espera en segundos.")
     export = commands.add_parser("render", help="Exporta video.mp4 y subtitulos.srt.")
     export.add_argument("proyecto", type=Path)
     export.add_argument("--salida", type=Path, required=True, help="Carpeta nueva.")
@@ -441,6 +459,9 @@ def main():
                 print(f"{name}  ({locale})")
         elif args.comando == "diagnostico":
             diagnose(args)
+        elif args.comando == "generar-clip":
+            require_program("ffprobe")
+            render_clip(args.flujo, args.salida, args.servidor, args.nodo_salida, args.espera, validate_clip)
         else:
             render(args)
     except subprocess.CalledProcessError as exc:

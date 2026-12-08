@@ -80,6 +80,16 @@ Una escena puede compartir su narración y subtítulos entre varios planos. En e
 
 Cada `hasta` es un tiempo acumulado desde el comienzo de esa escena. Los cortes deben ir en orden y ocurrir antes de que termine la escena. Se ajustan al fotograma más cercano a 24 fps. El último plano abarca el tiempo restante. Las escenas con un solo medio pueden seguir usando directamente `imagen`, `video` o `prompt`.
 
+### Generar clips con un servidor ComfyUI propio
+
+El comando `generar-clip` envía un flujo de trabajo a ComfyUI y guarda su MP4 en una ruta que puedes usar como `video` en una escena. El Mac puede montar los clips mientras otro equipo de tu red ejecuta el modelo. El comando requiere que el servidor, el modelo y los medios de referencia estén disponibles en ese equipo. Para trabajar sin consumir créditos, crea un flujo de inferencia local con los pesos instalados y selecciona MP4 en el nodo Guardar vídeo. Exporta el flujo en formato API, con las entradas de imagen y texto ya configuradas.
+
+```bash
+python3 studio.py generar-clip flujo-rode.json --salida medios/rode-corre.mp4
+```
+
+La conexión predeterminada es `http://127.0.0.1:8188`. Para otro equipo, pasa `--servidor` con la dirección IP privada y el puerto de su ComfyUI. Si el flujo guarda varios MP4, usa `--nodo-salida` con el ID del nodo que genera el clip deseado. El comando comprueba con ffprobe que recibió vídeo y conserva cualquier archivo que ya exista en la ruta de salida. El tiempo de espera se puede ajustar con `--espera`, en segundos. [Rutas oficiales de ComfyUI](https://docs.comfy.org/development/comfyui-server/comms_routes) · [Guardar vídeo](https://docs.comfy.org/built-in-nodes/SaveVideo)
+
 ## Generación local de imágenes
 
 Cada escena admite un campo `imagen` o un campo `prompt`. Para probar una escena con `prompt`, instala un binario de `sd-cli` en PATH que admita `--backend cpu` y consigue un checkpoint local compatible con `-m`, por ejemplo uno completo de SD 1.5. La integración solicita 384 × 640, 20 pasos y dos hilos. Revisa la licencia de los pesos que elijas. El código y los pesos tienen licencias independientes.
