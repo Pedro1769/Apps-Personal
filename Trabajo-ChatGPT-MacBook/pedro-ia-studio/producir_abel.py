@@ -7,7 +7,10 @@ p.add_argument("--pasos",type=int,default=8)
 p.add_argument("--ancho",type=int,default=96)
 p.add_argument("--alto",type=int,default=160)
 p.add_argument("--voz")
+p.add_argument("--autorizar-produccion-experimental", action="store_true", help="Solo tras validar visualmente una toma con esta configuracion")
 a=p.parse_args()
+if not a.autorizar_produccion_experimental:
+ sys.exit("Produccion WAN experimental bloqueada: la calidad visual no esta validada. No se generaron tomas.")
 base=Path(__file__).resolve().parent
 out=base/f"salida-abel-v2-{a.ancho}x{a.alto}-{a.fotogramas}f-{a.pasos}p"
 out.mkdir(exist_ok=True)
