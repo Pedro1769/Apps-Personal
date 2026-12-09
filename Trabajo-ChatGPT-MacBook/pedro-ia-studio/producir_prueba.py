@@ -7,6 +7,7 @@ p.add_argument("--pasos",type=int,default=8)
 p.add_argument("--ancho",type=int,default=96)
 p.add_argument("--alto",type=int,default=160)
 p.add_argument("--voz")
+p.add_argument("--sd-cli", help="Ruta al ejecutable sd-cli")
 p.add_argument("--proyecto",default="proyecto-jairo-prueba.json")
 p.add_argument("--autorizar-produccion-experimental", action="store_true", help="Solo tras validar visualmente una toma con esta configuracion")
 a=p.parse_args()
@@ -17,8 +18,16 @@ project=Path(a.proyecto)
 if not project.is_absolute(): project=base/project
 out=base/f"salida-{project.stem}-{a.ancho}x{a.alto}-{a.fotogramas}f-{a.pasos}p"
 out.mkdir(exist_ok=True)
-engine=shutil.which("sd-cli")
-if not engine: sys.exit("Falta sd-cli en PATH")
+engine=shutil.which(a.sd_cli or "sd-cli")
+if not engine and not a.sd_cli:
+ import os
+ for root in (base, base.parent, Path.home()/"Proyectos"):
+  candidates=sorted(x for x in root.rglob("sd-cli") if x.is_file() and os.access(x,os.X_OK))
+  if candidates:
+   engine=str(candidates[0].resolve())
+   break
+if not engine: sys.exit("No se encontro sd-cli. Indica su ruta con --sd-cli /ruta/al/sd-cli")
+print("Motor WAN:",engine,flush=True)
 models=[base/"modelos"/n for n in ("wan-vace.gguf","umt5.gguf","wan-vae.safetensors")]
 for m in models:
  if not m.is_file(): sys.exit("Falta "+str(m))
