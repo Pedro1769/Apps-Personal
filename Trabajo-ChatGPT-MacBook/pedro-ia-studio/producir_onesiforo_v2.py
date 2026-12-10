@@ -70,8 +70,10 @@ def make_stills(dest):
     targets=[dest/f'{i:02}'/'reference.png' for i in range(1,10)]
     if all(x.is_file() for x in targets): return
     encoder=CLIPVisionModelWithProjection.from_pretrained("h94/IP-Adapter",subfolder="models/image_encoder",torch_dtype=torch.float16)
-    pipe=StableDiffusionXLPipeline.from_pretrained("stabilityai/stable-diffusion-xl-base-1.0",torch_dtype=torch.float16,variant="fp16",image_encoder=encoder)
+    pipe=StableDiffusionXLPipeline.from_pretrained("stabilityai/stable-diffusion-xl-base-1.0",torch_dtype=torch.float16,variant="fp16",image_encoder=encoder,low_cpu_mem_usage=True)
     pipe.enable_model_cpu_offload()
+    pipe.enable_vae_slicing()
+    pipe.enable_vae_tiling()
     def render(prompt, path, seed, ref=None):
         if path.exists(): return
         kwargs=dict(prompt=ERA+" "+prompt, negative_prompt=NEG,width=576,height=1024,num_inference_steps=30,guidance_scale=7.0,generator=torch.Generator(device="cpu").manual_seed(seed))
@@ -138,11 +140,14 @@ def master(dest, parts, events):
     return final
 
 def main():
-    ap=argparse.ArgumentParser(); ap.add_argument('--repo',default='/content/LTX-Video'); ap.add_argument('--out',required=True); ap.add_argument('--frames',type=int,default=49); ap.add_argument('--stills-only',action='store_true'); a=ap.parse_args()
+    ap=argparse.ArgumentParser(); ap.add_argument('--repo',default='/content/LTX-Video'); ap.add_argument('--out',required=True); ap.add_argument('--frames',type=int,default=25); ap.add_argument('--stills-only',action='store_true'); a=ap.parse_args()
     repo=Path(a.repo).resolve(); dest=Path(a.out).resolve(); dest.mkdir(parents=True,exist_ok=True)
     assert (a.frames-1)%8==0
-    make_stills(dest)
-    if a.stills_only: return
+    if a.stills_only:
+        make_stills(dest)
+        return
+    if not all((dest/f"{i:02}"/"reference.png").is_file() for i in range(1,10)):
+        run([sys.executable,"-u",str(Path(__file__).resolve()),"--out",str(dest),"--stills-only"],timeout=3600)
     config=repo/'configs/pedro-t4.yaml'; assert config.is_file()
     run([sys.executable,'-m','pip','install','-q','edge-tts'],timeout=180)
     events=[]; parts=[]; ts=0
