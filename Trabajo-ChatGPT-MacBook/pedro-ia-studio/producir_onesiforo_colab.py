@@ -16,6 +16,10 @@ def run(args, **kw):
     return subprocess.run(args, check=True, **kw)
 def probe(path):
     return float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',str(path)],text=True))
+def valid(path):
+    try: return path.is_file() and probe(path)>0
+    except (ValueError, OSError, subprocess.SubprocessError): return False
+
 def ass_time(s):
     c=round(s*100); return f'{c//360000}:{c//6000%60:02}:{c//100%60:02}.{c%100:02}'
 async def voice(text,path):
@@ -39,16 +43,21 @@ def main():
     for i,(line,prompt) in enumerate(SCENES,1):
         d=dest/f'{i:02}'; d.mkdir(exist_ok=True)
         audio=d/'voz.mp3'; clip=d/'plano.mp4'; final=d/'montado.mp4'
-        if not audio.exists(): asyncio.run(voice(line,audio))
+        if not valid(audio):
+            tmp=d/'voz.tmp.mp3'; asyncio.run(voice(line,tmp)); assert valid(tmp); tmp.replace(audio)
         dur=probe(audio)+0.15
-        if not clip.exists():
+        if not valid(clip):
             args=[sys.executable,'-u','inference.py','--prompt',prompt,'--height','448','--width','256','--num_frames',str(a.frames),'--seed',str(4242+i),'--offload_to_cpu','--output_path',str(d),'--pipeline_config',str(config)]
-            with (d/'render.log').open('w') as f: run(args,cwd=repo,stdout=f,stderr=subprocess.STDOUT,timeout=600)
+            with (d/'render.log').open('w') as f: run(args,cwd=repo,stdout=f,stderr=subprocess.STDOUT,timeout=1800)
             files=sorted(d.glob('video_output*.mp4')); assert files
-            files[0].rename(clip)
+            candidate=next((x for x in files if valid(x)),None); assert candidate is not None
+            candidate.replace(clip)
         vdur=probe(clip); rate=dur/vdur
         # Match narration by slowing generated motion, without a static image.
-        run(['ffmpeg','-v','error','-y','-i',str(clip),'-i',str(audio),'-vf',f'setpts={rate:.8f}*PTS,fps=24,scale=720:1280:flags=lanczos,setsar=1','-af','apad','-t',f'{dur:.4f}','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',str(final)])
+        tmp=d/'montado.tmp.mp4'
+        if not valid(final):
+            run(['ffmpeg','-v','error','-y','-i',str(clip),'-i',str(audio),'-vf',f'setpts={rate:.8f}*PTS,fps=24,scale=720:1280:flags=lanczos,setsar=1','-af','apad','-t',f'{dur:.4f}','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',str(tmp)])
+            assert valid(tmp); tmp.replace(final)
         parts.append(final); events.append((ts,ts+dur,line)); ts+=dur
         print(f'ESCENA {i}/{len(SCENES)} LISTA',flush=True)
     concat=dest/'concat.txt'; concat.write_text(''.join("file '"+str(x)+"'\n" for x in parts))
@@ -72,6 +81,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ass.write_text(header+'\n'.join(lines)+'\n')
     bed=dest/'musica-original.wav'; ambient(bed,ts)
     final=dest/'Onesiforo-P-Gospel.mp4'
-    run(['ffmpeg','-v','error','-y','-i',str(joined),'-i',str(bed),'-vf',f'ass={ass}', '-filter_complex','[0:a][1:a]amix=inputs=2:duration=first:weights=1 0.35[a]','-map','0:v','-map','[a]','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',str(final)])
+    run(['ffmpeg','-v','error','-y','-i',str(joined),'-i',str(bed),'-vf',f'ass={str(ass).replace(chr(39), chr(92)+chr(39))}', '-filter_complex','[0:a][1:a]amix=inputs=2:duration=first:weights=1 0.35[a]','-map','0:v','-map','[a]','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',str(final)])
     print('VIDEO FINAL',final,probe(final),flush=True)
 if __name__=='__main__': main()
