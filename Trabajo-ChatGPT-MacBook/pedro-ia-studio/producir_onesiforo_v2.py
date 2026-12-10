@@ -62,7 +62,7 @@ MOTIONS = [
 "Slow dolly back, two men exchange a subtle hopeful glance, stable faces.",
 ]
 def make_stills(dest):
-    from diffusers import AutoPipelineForText2Image
+    from diffusers import StableDiffusionXLPipeline
     from transformers import CLIPVisionModelWithProjection
     from PIL import Image
     import torch, gc
@@ -70,7 +70,7 @@ def make_stills(dest):
     targets=[dest/f'{i:02}'/'reference.png' for i in range(1,10)]
     if all(x.is_file() for x in targets): return
     encoder=CLIPVisionModelWithProjection.from_pretrained("h94/IP-Adapter",subfolder="models/image_encoder",torch_dtype=torch.float16)
-    pipe=AutoPipelineForText2Image.from_pretrained("stabilityai/stable-diffusion-xl-base-1.0",torch_dtype=torch.float16,variant="fp16",image_encoder=encoder)
+    pipe=StableDiffusionXLPipeline.from_pretrained("stabilityai/stable-diffusion-xl-base-1.0",torch_dtype=torch.float16,variant="fp16",image_encoder=encoder)
     pipe.enable_model_cpu_offload()
     def render(prompt, path, seed, ref=None):
         if path.exists(): return
