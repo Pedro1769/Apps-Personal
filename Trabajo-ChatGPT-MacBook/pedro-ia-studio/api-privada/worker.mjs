@@ -9,13 +9,15 @@ const tokenOk=async (given,expected)=>{
 };
 export default {async fetch(req,env){
  const url=new URL(req.url), path=url.pathname;
- if(path==="/health"&&req.method==="GET")return json({ok:true,service:"pedro-ia-studio"});
+ const assets=env.ASSETS||kvAssets(env.VIDEOS);
+ if(path==="/health"&&req.method==="GET")return json({ok:true,service:"pedro-ia-studio",storage_configured:Boolean(assets)});
  const auth=req.headers.get("authorization")||"";
  const given=auth.startsWith("Bearer ")?auth.slice(7):"";
  const owner=await tokenOk(given,env.STUDIO_TOKEN);
  const worker=!owner&&await tokenOk(given,env.RENDER_TOKEN);
  if(!owner&&!worker)return json({error:"No autorizado"},401);
  const method=req.method;
+ const maxFile=env.ASSETS?50*1024*1024:8*1024*1024;
  const p=path.match(/^\/v1\/projects\/([\w-]{1,60})$/);
  const j=path.match(/^\/v1\/jobs\/([\w-]{1,60})(\/result)?$/);
  try{
@@ -57,25 +59,25 @@ export default {async fetch(req,env){
    if(!row)return json({error:"Trabajo inexistente"},404);
    if(method==="GET"&&!j[2]&&owner)return json(jobView(row));
    if(method==="PUT"&&j[2]&&(worker||owner)){
-    if(!env.ASSETS)return json({error:"Almacenamiento privado no configurado"},503);
+    if(!assets)return json({error:"Almacenamiento privado no configurado"},503);
     const imported=owner&&row.status==="pending"&&req.headers.get("x-source")==="imported";
     const generated=worker&&row.status==="processing"&&row.lease_until>=Math.floor(Date.now()/1000)&&row.lease===req.headers.get("x-job-lease");
     if(!imported&&!generated)return json({error:"El trabajo no admite esta entrega"},409);
     const type=(req.headers.get("content-type")||"").split(";")[0];
     const allowed=row.kind==="video"?["video/mp4"]:["audio/mpeg","audio/wav"];
     const size=Number(req.headers.get("content-length"));
-    if(!req.body||!allowed.includes(type)||!Number.isSafeInteger(size)||size<16||size>50*1024*1024)return json({error:"Archivo inválido o mayor de 50 MB"},400);
+    if(!req.body||!allowed.includes(type)||!Number.isSafeInteger(size)||size<16||size>maxFile)return json({error:"Archivo inválido o supera el límite de este almacenamiento"},400);
     const key="jobs/"+row.id+"/"+crypto.randomUUID();
-    await env.ASSETS.put(key,req.body,{httpMetadata:{contentType:type}});
+    await assets.put(key,req.body,{httpMetadata:{contentType:type},size});
     const q=await env.DB.prepare("UPDATE jobs SET status='ready',result_key=?,source=?,lease=NULL,lease_until=NULL WHERE id=? AND status=? AND coalesce(lease,'')=? RETURNING *").bind(key,imported?"imported":"rendered",row.id,row.status,row.lease||"").first();
-    if(!q){await env.ASSETS.delete(key);return json({error:"El trabajo cambió durante la entrega"},409);}
+    if(!q){await assets.delete(key);return json({error:"El trabajo cambió durante la entrega"},409);}
     return json(jobView(q));
    }
    if(method==="GET"&&j[2]&&owner){
     if(row.status!=="ready"||!row.result_key)return json({error:"El trabajo aún no tiene resultado"},409);
-    if(!env.ASSETS)return json({error:"Almacenamiento privado no configurado"},503);
-    const o=await env.ASSETS.get(row.result_key);
-    if(!o)return json({error:"Resultado no disponible"},503);
+    if(!assets)return json({error:"Almacenamiento privado no configurado"},503);
+    const o=await assets.get(row.result_key);
+    if(!o)return Response.json({error:"Resultado todavía no disponible"},{status:503,headers:{...headers,"retry-after":"30"}});
     return new Response(o.body,{headers:{...headers,"content-type":o.httpMetadata.contentType,"content-disposition":'attachment; filename="'+row.id+(row.kind==="video"?".mp4":o.httpMetadata.contentType==="audio/wav"?".wav":".mp3")+'"'}});
    }
   }
@@ -90,4 +92,30 @@ async function body(req){
 }
 function jobView({id,project_id,scene,kind,brief,status,source,created_at}){
  return {id,project_id,scene,kind,brief,status,source,created_at,note:status==="pending"?"Guardado. Esperando un motor que reclame el trabajo.":undefined};
+}
+
+function kvAssets(kv){
+ if(!kv)return null;
+ return {
+  async put(key,stream,{httpMetadata,size}){
+   const reader=stream.getReader(), buffer=new Uint8Array(size);
+   let offset=0;
+   try{
+    for(;;){
+     const {done,value}=await reader.read();
+     if(done)break;
+     if(offset+value.byteLength>size)throw new InputError("Tamaño del archivo incorrecto");
+     buffer.set(value,offset);offset+=value.byteLength;
+    }
+    if(offset!==size)throw new InputError("Tamaño del archivo incorrecto");
+   }finally{await reader.cancel();reader.releaseLock();}
+   await kv.put(key,buffer.buffer,{metadata:httpMetadata});
+  },
+  async get(key){
+   const {value,metadata}=await kv.getWithMetadata(key,{type:"stream"});
+   if(!value||!["video/mp4","audio/mpeg","audio/wav"].includes(metadata?.contentType))return null;
+   return {body:value,httpMetadata:metadata};
+  },
+  async delete(key){await kv.delete(key);}
+ };
 }
