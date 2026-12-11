@@ -13,7 +13,10 @@ const objects=new Map(), ASSETS={
  async get(k){const a=objects.get(k);return a&&{body:a.bytes,httpMetadata:a.httpMetadata}},
  async delete(k){objects.delete(k)}
 };
-const env={DB:db,ASSETS,STUDIO_TOKEN:crypto.randomUUID()+crypto.randomUUID(),RENDER_TOKEN:crypto.randomUUID()+crypto.randomUUID()};
+const kv={async put(key,body,{metadata}){objects.set(key,{body:new Uint8Array(body),metadata});},
+ async getWithMetadata(key,{type}){assert.equal(type,'stream');const a=objects.get(key);return a?{value:new Response(a.body).body,metadata:a.metadata}:{value:null,metadata:null};},
+ async delete(key){objects.delete(key);}};
+const env={DB:db,...(process.env.TEST_KV?{VIDEOS:kv}:{ASSETS}),STUDIO_TOKEN:crypto.randomUUID()+crypto.randomUUID(),RENDER_TOKEN:crypto.randomUUID()+crypto.randomUUID()};
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const req=(path,method='GET',data,extra={},token=env.STUDIO_TOKEN)=>api.fetch(new Request('https://studio.example'+path,{method,headers:{authorization:'Bearer '+token,...(data&&!(data instanceof Uint8Array)?{'content-type':'application/json'}:{}),...extra},body:data instanceof Uint8Array?data:data===undefined?undefined:JSON.stringify(data)}),env);
 try{
@@ -32,6 +35,10 @@ try{
  assert.equal((await req('/v1/jobs/'+arrival.id+'/result')).status,409);
  const departure=await (await mk('Salida de Pablo','salida-000001')).json();
  const source=await readFile(process.argv[2]);
+ if(process.env.TEST_KV){
+  const bad=(length)=>req('/v1/jobs/'+departure.id+'/result','PUT',source,{'content-type':'video/mp4','content-length':length,'x-source':'imported'});
+  assert.equal((await bad(9*1024*1024)).status,400);assert.equal((await bad(source.length-1)).status,400);assert.equal(objects.size,0);
+ }
  const up=await req('/v1/jobs/'+departure.id+'/result','PUT',source,{'content-type':'video/mp4','content-length':source.length,'x-source':'imported'});
  assert.equal(up.status,200); assert.equal((await up.json()).source,'imported');
  assert.equal((await req('/v1/jobs/'+departure.id+'/result','GET',undefined,{},env.RENDER_TOKEN)).status,404);
