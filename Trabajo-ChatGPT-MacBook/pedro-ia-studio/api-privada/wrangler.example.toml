@@ -11,3 +11,8 @@ database_id = "REEMPLAZAR_CON_ID_DE_D1"
 # [[r2_buckets]]
 # binding = "ASSETS"
 # bucket_name = "pedro-ia-studio-privado"
+
+# Almacenamiento KV en Workers Free: máximo de la API 8 MiB por archivo.
+# [[kv_namespaces]]
+# binding = "VIDEOS"
+# id = "REEMPLAZAR_CON_ID_DEL_NAMESPACE_KV"
