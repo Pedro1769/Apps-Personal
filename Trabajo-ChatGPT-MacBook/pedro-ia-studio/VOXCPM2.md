@@ -35,3 +35,9 @@ Usa el nombre de tu JSON y una carpeta de salida nueva. Si el proyecto necesita 
 Revisa pronunciación, silencios, identidad vocal y posibles cortes antes de publicar. Las indicaciones de estilo son aproximadas. Solo usa voces autorizadas.
 
 [Proyecto original](https://github.com/OpenBMB/VoxCPM) · [Paquete de Python](https://pypi.org/project/voxcpm/2.0.3/)
+
+## Prueba de CPU con memoria limitada
+
+La opción experimental `--voz-cpu-bf16` fuerza la CPU e inicializa los pesos en bfloat16 para disminuir el pico de memoria durante la carga. El tipo numérico predeterminado de PyTorch se restaura antes de sintetizar. El rendimiento depende del soporte de la CPU para este formato. No garantiza que el modelo quepa en 8 GB.
+
+En una prueba de Linux con Python 3.12, PyTorch 2.8.0 CPU, cinco hilos y VoxCPM 2.0.3, el adaptador recibió el modelo precargado en bfloat16. Generó una frase de 4,16 segundos en 134 segundos. Esta medida excluye la descarga y la carga del modelo. La prueba usó una voz diseñada por texto y una segunda frase con referencia.
