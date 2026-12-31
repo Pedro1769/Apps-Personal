@@ -41,3 +41,24 @@ Revisa pronunciación, silencios, identidad vocal y posibles cortes antes de pub
 La opción experimental `--voz-cpu-bf16` fuerza la CPU e inicializa los pesos en bfloat16 para disminuir el pico de memoria durante la carga. El tipo numérico predeterminado de PyTorch se restaura antes de sintetizar. El rendimiento depende del soporte de la CPU para este formato. No garantiza que el modelo quepa en 8 GB.
 
 En una prueba de Linux con Python 3.12, PyTorch 2.8.0 CPU, cinco hilos y VoxCPM 2.0.3, el adaptador recibió el modelo precargado en bfloat16. Generó una frase de 4,16 segundos en 134 segundos. Esta medida excluye la descarga y la carga del modelo. La prueba usó una voz diseñada por texto y una segunda frase con referencia.
+
+## Interpretación por escena
+
+Para mantener el mismo narrador, pasa una muestra con `--referencia`. Usa `--voz` para el carácter general y el campo opcional `interpretacion` para el matiz de cada escena. Este campo se añade a las instrucciones de VoxCPM2 y queda fuera de los subtítulos. Se ignora si la escena tiene audio grabado. Omite `--transcripcion` al dirigir la interpretación.
+
+```json
+{
+  "escenas": [
+    {
+      "imagen": "camino.jpg",
+      "narracion": "Jairo todavía iba de camino con Jesús, cuando le dijeron… «Tu hija ha muerto».",
+      "interpretacion": "Slow, intimate, holding back tears, a slight pause before the news"
+    },
+    {
+      "imagen": "consuelo.jpg",
+      "narracion": "Pero Jesús le dijo al padre: «No temas… cree solamente».",
+      "interpretacion": "Tender and reassuring, soft voice, quiet conviction"
+    }
+  ]
+}
+```
