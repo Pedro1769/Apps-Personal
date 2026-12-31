@@ -168,7 +168,53 @@ def select_mac_voice(voice):
     raise ValueError("Instala una voz en español en Accesibilidad o añade audio grabado a cada escena.")
 
 
+def vox_audio(text, work, args):
+    """Una instancia por render. La referencia se convierte solo en la carpeta temporal."""
+    reference = getattr(args, "referencia", None)
+    transcript = (getattr(args, "transcripcion", None) or "").strip()
+    style = (args.voz or "").strip()
+    if transcript and (not reference or style):
+        raise ValueError("Usa --transcripcion con --referencia y sin --voz.")
+    if not text.strip():
+        raise ValueError("Escribe el texto de la narración.")
+    options = {}
+    if reference:
+        source = local_file(reference, Path.cwd(), "Referencia vocal")
+        clip = work / "referencia.wav"
+        if not clip.exists():
+            ffmpeg("-protocol_whitelist", "file", "-i", source, "-map", "0:a:0",
+                   "-ac", 1, "-ar", 16000, "-c:a", "pcm_s16le", clip)
+        options["reference_wav_path"] = str(clip)
+        if transcript:
+            options.update(prompt_wav_path=str(clip), prompt_text=transcript)
+    try:
+        from voxcpm import VoxCPM
+        import numpy as np
+        import soundfile as sf
+    except ImportError as exc:
+        raise ValueError(f"Instala voxcpm==2.0.3 en Python 3.10–3.12. {exc}") from exc
+    if not hasattr(args, "_vox"):
+        directory = getattr(args, "pesos_voz", None)
+        if directory and not Path(directory).is_dir():
+            raise ValueError("La carpeta indicada en --pesos-voz no existe.")
+        args._vox = VoxCPM.from_pretrained(
+            directory or "openbmb/VoxCPM2", load_denoiser=False, optimize=False)
+    model = args._vox
+    if model.tts_model.sample_rate != SAMPLE_RATE:
+        raise ValueError("Se requiere VoxCPM2 con salida a 48 kHz.")
+    prompt = f"({style}) {text}" if style else text
+    data = np.asarray(model.generate(text=prompt, **options)).squeeze()
+    if data.ndim != 1 or not np.isfinite(data).all() or np.max(np.abs(data)) < 1e-5:
+        raise ValueError("VoxCPM2 produjo audio vacío, silencioso o inválido.")
+    output = work / "voz.wav"
+    sf.write(str(output), data / max(1.0, float(np.max(np.abs(data))) / 0.97),
+             SAMPLE_RATE, subtype="PCM_24")
+    return output
+
+
 def synthesize(text, work, args):
+    if args.motor == "voxcpm2":
+        return vox_audio(text, work, args)
     script = work / "narracion.txt"
     script.write_text(text, encoding="utf-8")
     if args.motor == "say":
@@ -297,7 +343,7 @@ def render(args):
     if any(scene.audio is None for scene in scenes):
         if args.motor == "say":
             args.voz = select_mac_voice(args.voz)
-        else:
+        elif args.motor == "espeak-ng":
             require_program("espeak-ng")
     width, height = PROFILES[args.calidad]
     if args.formato == "horizontal":
@@ -437,7 +483,7 @@ def diagnose(args):
         return
     if args.motor == "say":
         print(f"Voz seleccionada: {select_mac_voice(args.voz)}.")
-    else:
+    elif args.motor == "espeak-ng":
         require_program("espeak-ng")
         print(f"Motor: eSpeak NG. Voz: {args.voz or 'es-419'}.")
     with tempfile.TemporaryDirectory(prefix=".diagnostico-", dir=Path(__file__).resolve().parent) as temp:
@@ -464,6 +510,8 @@ def diagnose(args):
         output = work / "resultado"
         render(argparse.Namespace(proyecto=project, salida=output, calidad="540", formato="vertical",
                                   motor=args.motor, voz=args.voz, modelo=None,
+                                  referencia=args.referencia, transcripcion=args.transcripcion,
+                                  pesos_voz=args.pesos_voz,
                                   subtitulos_separables=False))
         probe_video(output / "video.mp4")
         captions = (output / "subtitulos.srt").read_text(encoding="utf-8")
@@ -476,14 +524,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="comando", required=True)
     commands.add_parser("voces", help="Lista las voces españolas instaladas en macOS.")
-    engines = ("say", "espeak-ng")
+    engines = ("say", "espeak-ng", "voxcpm2")
     default_engine = "say" if platform.system() == "Darwin" else "espeak-ng"
     diagnostic = commands.add_parser("diagnostico", help="Prueba la instalación o inspecciona un MP4.")
     check = diagnostic.add_mutually_exclusive_group()
     check.add_argument("--video", help="Inspecciona un MP4 existente sin volver a renderizar.")
     check.add_argument("--clips", action="store_true", help="Incluye un clip de prueba en movimiento.")
     diagnostic.add_argument("--motor", choices=engines, default=default_engine)
-    diagnostic.add_argument("--voz", help="Nombre o código de la voz.")
+    diagnostic.add_argument("--voz", help="Voz o descripción para VoxCPM2.")
     clip = commands.add_parser("generar-clip", help="Ejecuta un flujo de vídeo en tu servidor ComfyUI.")
     clip.add_argument("flujo", type=Path, help="Flujo JSON guardado por ComfyUI en formato API.")
     clip.add_argument("--salida", type=Path, required=True, help="Ruta nueva para el MP4.")
@@ -511,13 +559,33 @@ def main():
     export.add_argument("--calidad", choices=PROFILES, default="540")
     export.add_argument("--formato", choices=("vertical", "horizontal"), default="vertical")
     export.add_argument("--motor", choices=engines, default="say")
-    export.add_argument("--voz", help="Nombre de voz de say o código de eSpeak NG.")
+    export.add_argument("--voz", help="Voz de say, código eSpeak NG o descripción para VoxCPM2.")
     export.add_argument("--modelo", type=Path, help="Modelo local de Stable Diffusion.")
     export.add_argument("--subtitulos-separables", action="store_true",
                         help="Añade una pista seleccionable al MP4 en lugar de grabar el texto.")
+    preview = commands.add_parser("probar-voz", help="Crea un WAV con VoxCPM2 sin renderizar vídeo.")
+    preview.set_defaults(motor="voxcpm2")
+    preview.add_argument("texto")
+    preview.add_argument("--salida", type=Path, required=True, help="Archivo WAV nuevo.")
+    for command in (preview, diagnostic, export):
+        command.add_argument("--referencia", help="Muestra local autorizada de voz para VoxCPM2.")
+        command.add_argument("--transcripcion", help="Texto exacto de la muestra, sin estilo adicional.")
+        command.add_argument("--pesos-voz", help="Carpeta local de VoxCPM2 para uso sin conexión.")
+    preview.add_argument("--voz", help="Descripción del timbre o estilo.")
     args = parser.parse_args()
+    if getattr(args, "motor", None) in ("say", "espeak-ng") and (
+            args.referencia or args.transcripcion or args.pesos_voz):
+        parser.error("Selecciona --motor voxcpm2 para usar estas opciones.")
     try:
-        if args.comando == "voces":
+        if args.comando == "probar-voz":
+            if args.salida.suffix.lower() != ".wav" or args.salida.exists():
+                raise ValueError("Elige un archivo .wav nuevo.")
+            with tempfile.TemporaryDirectory() as temp:
+                audio = synthesize(args.texto, Path(temp), args)
+                with audio.open("rb") as source, args.salida.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+            print(args.salida)
+        elif args.comando == "voces":
             for name, locale in mac_voices():
                 print(f"{name}  ({locale})")
         elif args.comando == "diagnostico":
