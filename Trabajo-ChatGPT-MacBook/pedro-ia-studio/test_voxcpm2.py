@@ -49,6 +49,14 @@ class VoxTest(unittest.TestCase):
         self.model.generate.assert_called_with(text="Hola", reference_wav_path=clip,
                                                prompt_wav_path=clip, prompt_text="Texto.")
 
+    def test_restore_dtype_on_failure(self):
+        self.args.voz_cpu_bf16 = True
+        self.load.side_effect = OSError("Faltan pesos")
+        torch = MagicMock()
+        with patch.dict(sys.modules, {"torch": torch}), self.assertRaises(OSError):
+            studio.synthesize("Hola", self.work, self.args)
+        torch.set_default_dtype.assert_called_with(torch.get_default_dtype.return_value)
+
     def test_invalid(self):
         for signal in (np.zeros(800), np.array([1., np.nan])):
             self.model.generate.return_value = signal
