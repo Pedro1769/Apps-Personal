@@ -57,6 +57,18 @@ class VoxTest(unittest.TestCase):
             studio.synthesize("Hola", self.work, self.args)
         torch.set_default_dtype.assert_called_with(torch.get_default_dtype.return_value)
 
+    def test_scene_direction(self):
+        project = self.work / "project.json"
+        (self.work / "foto.png").touch()
+        project.write_text('{"escenas":[{"imagen":"foto.png","narracion":"No temas.",'
+                           '"interpretacion":"Soft and reassuring"}]}', encoding="utf-8")
+        scene = studio.load_project(project)[0][0]
+        self.assertEqual(scene.caption, "No temas.")
+        studio.synthesize(scene.narration, self.work, self.args, scene.delivery)
+        self.model.generate.assert_called_with(text="(Warm voice, Soft and reassuring) No temas.")
+        studio.synthesize("Otra escena.", self.work, self.args)
+        self.model.generate.assert_called_with(text="(Warm voice) Otra escena.")
+
     def test_invalid(self):
         for signal in (np.zeros(800), np.array([1., np.nan])):
             self.model.generate.return_value = signal
