@@ -39,6 +39,7 @@ class Scene:
     narration: str
     caption: str
     audio: Optional[Path]
+    delivery: str = ""
 
 
 def run(*args, cwd=None):
@@ -133,7 +134,9 @@ def load_project(path):
         narration = normalize_text(scene.get("narracion"), f"{label}, narración")
         caption = normalize_text(scene.get("subtitulo", narration), f"{label}, subtítulo")
         audio = local_file(scene["audio"], base, label) if scene.get("audio") is not None else None
-        scenes.append(Scene(load_shots(scene, base, label), narration, caption, audio))
+        delivery = normalize_text(scene["interpretacion"], f"{label}, interpretación") if (
+            "interpretacion" in scene) else ""
+        scenes.append(Scene(load_shots(scene, base, label), narration, caption, audio, delivery))
     return scenes, music, volume
 
 
@@ -168,13 +171,13 @@ def select_mac_voice(voice):
     raise ValueError("Instala una voz en español en Accesibilidad o añade audio grabado a cada escena.")
 
 
-def vox_audio(text, work, args):
+def vox_audio(text, work, args, delivery=""):
     """Una instancia por render. La referencia se convierte solo en la carpeta temporal."""
     reference = getattr(args, "referencia", None)
     transcript = (getattr(args, "transcripcion", None) or "").strip()
-    style = (args.voz or "").strip()
+    style = ", ".join(filter(None, [(args.voz or "").strip(), delivery.strip()]))
     if transcript and (not reference or style):
-        raise ValueError("Usa --transcripcion con --referencia y sin --voz.")
+        raise ValueError("Usa --transcripcion con --referencia y sin --voz ni interpretación por escena.")
     if not text.strip():
         raise ValueError("Escribe el texto de la narración.")
     options = {}
@@ -223,9 +226,9 @@ def vox_audio(text, work, args):
     return output
 
 
-def synthesize(text, work, args):
+def synthesize(text, work, args, delivery=""):
     if args.motor == "voxcpm2":
-        return vox_audio(text, work, args)
+        return vox_audio(text, work, args, delivery)
     script = work / "narracion.txt"
     script.write_text(text, encoding="utf-8")
     if args.motor == "say":
@@ -367,7 +370,7 @@ def render(args):
             narration.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
             for index, scene in enumerate(scenes):
                 print(f"Procesando escena {index + 1}/{len(scenes)}", flush=True)
-                audio = scene.audio or synthesize(scene.narration, work, args)
+                audio = scene.audio or synthesize(scene.narration, work, args, scene.delivery)
                 frames = append_narration(audio, index, work, narration)
                 start = 0
                 for number, shot in enumerate(scene.shots, 1):
