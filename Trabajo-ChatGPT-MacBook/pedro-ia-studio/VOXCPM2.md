@@ -1,0 +1,37 @@
+# Narración opcional con VoxCPM2
+
+Esta versión de Pedro IA Studio añade un motor de voz hablada. Los proyectos conservan sus audios locales y los motores anteriores siguen disponibles. Para probar una voz sin afectar un video, usa `probar-voz`. El archivo nuevo será WAV mono a 48 kHz y 24 bits.
+
+## Instalación aislada en Windows
+
+Usa Python 3.11 de 64 bits y FFmpeg con ffprobe en el PATH. En PowerShell, dentro de la carpeta de Pedro IA Studio de esta rama, ejecuta lo siguiente.
+
+```powershell
+py -3.11 -m venv .venv-voz
+$python = ".\.venv-voz\Scripts\python.exe"
+& $python -m pip install --upgrade pip
+& $python -m pip install "voxcpm==2.0.3" "transformers==4.57.6" soundfile
+& $python studio.py probar-voz "Jairo recibió la noticia que más temía. Su hija había muerto." --voz "Warm adult male narrator, Colombian Spanish, calm, intimate and clear" --salida prueba.wav
+```
+
+La primera ejecución descarga los pesos de [OpenBMB](https://huggingface.co/openbmb/VoxCPM2). Reserva unos 5 GB para ellos, además del entorno de Python. Si ya tienes la carpeta completa, agrega `--pesos-voz "D:\Modelos\VoxCPM2"` para evitar la consulta al servidor. La referencia se procesa localmente. En CPU, el tiempo y la memoria dependen del equipo. La instalación en Windows queda por comprobar. No instales estas dependencias sobre el Python 3.8 del motor anterior.
+
+## Mantener una voz entre escenas
+
+Escucha primero prueba.wav. Si te gusta su timbre, úsalo como referencia para el resto del proyecto. También puedes usar una grabación propia limpia, sin música, con una sola persona hablando.
+
+```powershell
+& $python studio.py probar-voz "Pero Jesús le dijo a Jairo, no temas, cree solamente." --referencia prueba.wav --salida segunda.wav
+& $python studio.py render proyecto-jairo-prueba.json --motor voxcpm2 --referencia prueba.wav --salida salida-jairo-vox
+```
+
+Usa el nombre de tu JSON y una carpeta de salida nueva. Si el proyecto necesita generar imágenes, conserva también su opción habitual `--modelo`. Las escenas con el campo audio usan ese archivo. Si solo usas una descripción, la identidad puede variar entre escenas.
+
+- Para orientar la interpretación combina `--referencia` con `--voz "Calm, slow and reassuring"`.
+- Para continuar la interpretación de una muestra añade `--transcripcion` con sus palabras exactas y omite `--voz`.
+- Para probar el flujo completo usa `diagnostico --motor voxcpm2 --clips`. Los archivos de diagnóstico son temporales.
+- Para probar el adaptador con audio simulado ejecuta `python -m unittest test_voxcpm2`.
+
+Revisa pronunciación, silencios, identidad vocal y posibles cortes antes de publicar. Las indicaciones de estilo son aproximadas. Solo usa voces autorizadas.
+
+[Proyecto original](https://github.com/OpenBMB/VoxCPM) · [Paquete de Python](https://pypi.org/project/voxcpm/2.0.3/)
