@@ -197,8 +197,19 @@ def vox_audio(text, work, args):
         directory = getattr(args, "pesos_voz", None)
         if directory and not Path(directory).is_dir():
             raise ValueError("La carpeta indicada en --pesos-voz no existe.")
-        args._vox = VoxCPM.from_pretrained(
-            directory or "openbmb/VoxCPM2", load_denoiser=False, optimize=False)
+        source_id = directory or "openbmb/VoxCPM2"
+        settings = dict(load_denoiser=False, optimize=False)
+        if getattr(args, "voz_cpu_bf16", False):
+            # Solo durante la carga en este proceso CLI de un único hilo de control.
+            import torch
+            previous = torch.get_default_dtype()
+            try:
+                torch.set_default_dtype(torch.bfloat16)
+                args._vox = VoxCPM.from_pretrained(source_id, device="cpu", **settings)
+            finally:
+                torch.set_default_dtype(previous)
+        else:
+            args._vox = VoxCPM.from_pretrained(source_id, **settings)
     model = args._vox
     if model.tts_model.sample_rate != SAMPLE_RATE:
         raise ValueError("Se requiere VoxCPM2 con salida a 48 kHz.")
@@ -511,7 +522,7 @@ def diagnose(args):
         render(argparse.Namespace(proyecto=project, salida=output, calidad="540", formato="vertical",
                                   motor=args.motor, voz=args.voz, modelo=None,
                                   referencia=args.referencia, transcripcion=args.transcripcion,
-                                  pesos_voz=args.pesos_voz,
+                                  pesos_voz=args.pesos_voz, voz_cpu_bf16=args.voz_cpu_bf16,
                                   subtitulos_separables=False))
         probe_video(output / "video.mp4")
         captions = (output / "subtitulos.srt").read_text(encoding="utf-8")
@@ -570,11 +581,13 @@ def main():
     for command in (preview, diagnostic, export):
         command.add_argument("--referencia", help="Muestra local autorizada de voz para VoxCPM2.")
         command.add_argument("--transcripcion", help="Texto exacto de la muestra, sin estilo adicional.")
+        command.add_argument("--voz-cpu-bf16", action="store_true",
+                             help="Carga en CPU con bfloat16 para reducir la memoria inicial.")
         command.add_argument("--pesos-voz", help="Carpeta local de VoxCPM2 para uso sin conexión.")
     preview.add_argument("--voz", help="Descripción del timbre o estilo.")
     args = parser.parse_args()
     if getattr(args, "motor", None) in ("say", "espeak-ng") and (
-            args.referencia or args.transcripcion or args.pesos_voz):
+            args.referencia or args.transcripcion or args.pesos_voz or args.voz_cpu_bf16):
         parser.error("Selecciona --motor voxcpm2 para usar estas opciones.")
     try:
         if args.comando == "probar-voz":
